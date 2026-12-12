@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="240" height="240" role="img" aria-labelledby="strike-title">
+  <title id="strike-title">ModelSmith</title>
+  <defs>
+    <linearGradient id="strike-steel" x1=".12" y1="0" x2=".75" y2="1">
+      <stop stop-color="#ffffff"/>
+      <stop offset=".53" stop-color="#9ec5ff"/>
+      <stop offset="1" stop-color="#4b86f7"/>
+    </linearGradient>
+  </defs>
+  <path fill="#ffffff" d="M38 34 52 20h72l-5 14Z"/>
+  <path fill="url(#strike-steel)" d="M3 30h21l11 11h81.5l-5 14C95 56 85 62 85 72L66 56.325 47 72C47 62 42 58 33 55S10 46 3 30Z"/>
+  <path fill="#4b86f7" d="M64 66.65 66 65l40 33v8H82L66 92l-2 1.75Z"/>
+  <path fill="#9ec5ff" d="M26 106v-8l40-33v27l-16 14Z"/>
+</svg>
