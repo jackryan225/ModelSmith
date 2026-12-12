@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Peak Memory Usage vs Context</title>
+<style>
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%;
+    min-height: 100%;
+    background: #06070a;
+    color: #ffffff;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+  #starfield {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 0;
+    pointer-events: none;
+  }
+  .frame {
+    position: relative;
+    z-index: 1;
+    width: 1440px;
+    height: 860px;
+    margin: 0 auto;
+    padding: 36px 60px 28px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 24px;
+    padding-bottom: 18px;
+    border-bottom: 1px solid rgba(158, 197, 255, 0.22);
+  }
+  .eyebrow {
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: #9ec5ff;
+    margin-bottom: 8px;
+  }
+  h1 {
+    font-size: 30px;
+    font-weight: 600;
+    letter-spacing: -0.025em;
+    color: #ffffff;
+    line-height: 1.12;
+  }
+  .subtitle {
+    font-size: 14px;
+    color: #cde0ff;
+    margin-top: 6px;
+  }
+  .legend {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    font-size: 13px;
+    color: #e6f0ff;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .swatch-line {
+    width: 18px;
+    height: 3px;
+    border-radius: 2px;
+    display: inline-block;
+  }
+  .swatch-box {
+    width: 11px;
+    height: 11px;
+    border-radius: 3px;
+    display: inline-block;
+  }
+  .chart-body {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+  }
+  footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding-top: 12px;
+    border-top: 1px solid rgba(158, 197, 255, 0.16);
+    font-size: 12.5px;
+    color: #cde0ff;
+  }
+  .brand-link {
+    font-family: "SF Mono", ui-monospace, monospace;
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: #9ec5ff;
+  }
+  .mono {
+    font-family: "SF Mono", ui-monospace, monospace;
+  }
+
+
+</style>
+</head>
+<body>
+<canvas id="starfield"></canvas>
+<div class="frame">
+  <header>
+    <div>
+      <div class="eyebrow">ModelSmith | Apple M5 Max (128.0 GB) | Metal 4.0 | Vanilla Inkling-2-Mini (26.4B MoE)</div>
+      <h1>Peak Memory Footprint vs. Context Length (1K to 128K)</h1>
+      <div class="subtitle">Zero-copy mmap NVFP4/MXFP8 weights + Q8G64 dense linears + DFlash 2 (438 MiB) + KV cache scaling</div>
+    </div>
+    <div class="legend"><span class="legend-item"><i class="swatch-line" style="background:#ffffff"></i>Peak Process RSS (proc_pid_rusage, GiB)</span><span class="legend-item"><i class="swatch-line" style="background:#9ec5ff"></i>Peak Metal GPU Allocated (currentAllocatedSize, GiB)</span></div>
+  </header>
+  <div class="chart-body">
+    <svg viewBox="0 0 1320 550" width="1320" height="550" xmlns="http://www.w3.org/2000/svg">
+<defs><filter id="glow" filterUnits="userSpaceOnUse" x="0" y="0" width="1320" height="550"><feGaussianBlur stdDeviation="3.5" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
+<line x1="88" y1="488.0" x2="1278" y2="488.0" stroke="rgba(158,197,255,0.16)" stroke-width="1"/>
+<text x="76" y="492.0" text-anchor="end" fill="#cde0ff" font-family="SF Mono, ui-monospace, monospace" font-size="12">0.0</text>
+<line x1="88" y1="395.6" x2="1278" y2="395.6" stroke="rgba(158,197,255,0.16)" stroke-width="1"/>
+<text x="76" y="399.6" text-anchor="end" fill="#cde0ff" font-family="SF Mono, ui-monospace, monospace" font-size="12">8.0</text>
+<line x1="88" y1="303.2" x2="1278" y2="303.2" stroke="rgba(158,197,255,0.16)" stroke-width="1"/>
+<text x="76" y="307.2" text-anchor="end" fill="#cde0ff" font-family="SF Mono, ui-monospace, monospace" font-size="12">16</text>
+<line x1="88" y1="210.8" x2="1278" y2="210.8" stroke="rgba(158,197,255,0.16)" stroke-width="1"/>
+<text x="76" y="214.8" text-anchor="end" fill="#cde0ff" font-family="SF Mono, ui-monospace, monospace" font-size="12">24</text>
+<line x1="88" y1="118.4" x2="1278" y2="118.4" stroke="rgba(158,197,255,0.16)" stroke-width="1"/>
+<text x="76" y="122.4" text-anchor="end" fill="#cde0ff" font-family="SF Mono, ui-monospace, monospace" font-size="12">32</text>
+<line x1="88" y1="26.0" x2="1278" y2="26.0" stroke="rgba(158,197,255,0.16)" stroke-width="1"/>
+<text x="76" y="30.0" text-anchor="end" fill="#cde0ff" font-family="SF Mono, ui-monospace, monospace" font-size="12">40</text>
+<line x1="130.0" y1="26" x2="130.0" y2="488" stroke="rgba(158,197,255,0.10)" stroke-width="1" stroke-dasharray="3,4"/>
+<text x="130.0" y="512" text-anchor="middle" fill="#ffffff" font-family="SF Mono, ui-monospace, monospace" font-size="13" font-weight="600">1K</text>
+<line x1="450.0" y1="26" x2="450.0" y2="488" stroke="rgba(158,197,255,0.10)" stroke-width="1" stroke-dasharray="3,4"/>
+<text x="450.0" y="512" text-anchor="middle" fill="#ffffff" font-family="SF Mono, ui-monospace, monospace" font-size="13" font-weight="600">4K</text>
+<line x1="610.0" y1="26" x2="610.0" y2="488" stroke="rgba(158,197,255,0.10)" stroke-width="1" stroke-dasharray="3,4"/>
+<text x="610.0" y="512" text-anchor="middle" fill="#ffffff" font-family="SF Mono, ui-monospace, monospace" font-size="13" font-weight="600">8K</text>
+<line x1="930.0" y1="26" x2="930.0" y2="488" stroke="rgba(158,197,255,0.10)" stroke-width="1" stroke-dasharray="3,4"/>
+<text x="930.0" y="512" text-anchor="middle" fill="#ffffff" font-family="SF Mono, ui-monospace, monospace" font-size="13" font-weight="600">32K</text>
+<line x1="1090.0" y1="26" x2="1090.0" y2="488" stroke="rgba(158,197,255,0.10)" stroke-width="1" stroke-dasharray="3,4"/>
+<text x="1090.0" y="512" text-anchor="middle" fill="#ffffff" font-family="SF Mono, ui-monospace, monospace" font-size="13" font-weight="600">64K</text>
+<line x1="1250.0" y1="26" x2="1250.0" y2="488" stroke="rgba(158,197,255,0.10)" stroke-width="1" stroke-dasharray="3,4"/>
+<text x="1250.0" y="512" text-anchor="middle" fill="#ffffff" font-family="SF Mono, ui-monospace, monospace" font-size="13" font-weight="600">128K</text>
+<line x1="88" y1="26" x2="88" y2="488" stroke="rgba(158,197,255,0.45)" stroke-width="1.2"/>
+<line x1="88" y1="488" x2="1278" y2="488" stroke="rgba(158,197,255,0.45)" stroke-width="1.2"/>
+<text x="683.0" y="540" text-anchor="middle" fill="#9ec5ff" font-size="13" font-weight="500">Prompt Context Length (tokens, log2 scale)</text>
+<text x="20" y="257.0" text-anchor="middle" fill="#9ec5ff" font-size="13" font-weight="500" transform="rotate(-90 20 257.0)">Peak Memory (GiB)</text>
+<line x1="88" y1="210.8" x2="1278" y2="210.8" stroke="#7ce0ff" stroke-width="1.4" stroke-dasharray="6,5" opacity="0.85"/>
+<text x="1272" y="204.8" text-anchor="end" fill="#7ce0ff" font-family="SF Mono, ui-monospace, monospace" font-size="11.5" font-weight="600">24 GiB Unified Memory (M5 Pro)</text>
+<path d="M 130.0 214.1 L 450.0 213.1 L 610.0 211.6 L 930.0 203.0 L 1090.0 191.4 L 1250.0 168.3" fill="none" stroke="#9ec5ff" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" filter="url(#glow)"/>
+<circle cx="130.0" cy="214.1" r="5.2" fill="#06070a" stroke="#9ec5ff" stroke-width="2.5"/>
+<text x="130.0" y="198.1" text-anchor="middle" fill="#9ec5ff" font-family="SF Mono, ui-monospace, monospace" font-size="11.5" font-weight="600">23.7 GiB</text>
+<circle cx="450.0" cy="213.1" r="5.2" fill="#06070a" stroke="#9ec5ff" stroke-width="2.5"/>
+<text x="450.0" y="197.1" text-anchor="middle" fill="#9ec5ff" font-family="SF Mono, ui-monospace, monospace" font-size="11.5" font-weight="600">23.8 GiB</text>
+<circle cx="610.0" cy="211.6" r="5.2" fill="#06070a" stroke="#9ec5ff" stroke-width="2.5"/>
+<text x="610.0" y="195.6" text-anchor="middle" fill="#9ec5ff" font-family="SF Mono, ui-monospace, monospace" font-size="11.5" font-weight="600">23.9 GiB</text>
+<circle cx="930.0" cy="203.0" r="5.2" fill="#06070a" stroke="#9ec5ff" stroke-width="2.5"/>
+<text x="930.0" y="187.0" text-anchor="middle" fill="#9ec5ff" font-family="SF Mono, ui-monospace, monospace" font-size="11.5" font-weight="600">24.7 GiB</text>
+<circle cx="1090.0" cy="191.4" r="5.2" fill="#06070a" stroke="#9ec5ff" stroke-width="2.5"/>
+<text x="1090.0" y="175.4" text-anchor="middle" fill="#9ec5ff" font-family="SF Mono, ui-monospace, monospace" font-size="11.5" font-weight="600">25.7 GiB</text>
+<circle cx="1250.0" cy="168.3" r="5.2" fill="#06070a" stroke="#9ec5ff" stroke-width="2.5"/>
+<text x="1250.0" y="152.3" text-anchor="middle" fill="#9ec5ff" font-family="SF Mono, ui-monospace, monospace" font-size="11.5" font-weight="600">27.7 GiB</text>
+<path d="M 130.0 277.4 L 450.0 277.4 L 610.0 277.4 L 930.0 277.4 L 1090.0 277.4 L 1250.0 277.4" fill="none" stroke="#ffffff" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" filter="url(#glow)"/>
+<line x1="130.0" y1="277.4" x2="130.0" y2="277.4" stroke="#ffffff" stroke-width="1.6" opacity="0.85"/>
+<line x1="125.0" y1="277.4" x2="135.0" y2="277.4" stroke="#ffffff" stroke-width="1.6" opacity="0.85"/>
+<line x1="125.0" y1="277.4" x2="135.0" y2="277.4" stroke="#ffffff" stroke-width="1.6" opacity="0.85"/>
+<circle cx="130.0" cy="277.4" r="5.2" fill="#06070a" stroke="#ffffff" stroke-width="2.5"/>
+<text x="130.0" y="299.4" text-anchor="middle" fill="#ffffff" font-family="SF Mono, ui-monospace, monospace" font-size="11.5" font-weight="600">18.2 GiB</text>
+<line x1="450.0" y1="277.4" x2="450.0" y2="277.4" stroke="#ffffff" stroke-width="1.6" opacity="0.85"/>
+<line x1="445.0" y1="277.4" x2="455.0" y2="277.4" stroke="#ffffff" stroke-width="1.6" opacity="0.85"/>
+<line x1="445.0" y1="277.4" x2="455.0" y2="277.4" stroke="#ffffff" stroke-width="1.6" opacity="0.85"/>
+<circle cx="450.0" cy="277.4" r="5.2" fill="#06070a" stroke="#ffffff" stroke-width="2.5"/>
+<text x="450.0" y="299.4" text-anchor="middle" fill="#ffffff" font-family="SF Mono, ui-monospace, monospace" font-size="11.5" font-weight="600">18.2 GiB</text>
+<line x1="610.0" y1="277.4" x2="610.0" y2="277.4" stroke="#ffffff" stroke-width="1.6" opacity="0.85"/>
+<line x1="605.0" y1="277.4" x2="615.0" y2="277.4" stroke="#ffffff" stroke-width="1.6" opacity="0.85"/>
+<line x1="605.0" y1="277.4" x2="615.0" y2="277.4" stroke="#ffffff" stroke-width="1.6" opacity="0.85"/>
+<circle cx="610.0" cy="277.4" r="5.2" fill="#06070a" stroke="#ffffff" stroke-width="2.5"/>
+<text x="610.0" y="299.4" text-anchor="middle" fill="#ffffff" font-family="SF Mono, ui-monospace, monospace" font-size="11.5" font-weight="600">18.2 GiB</text>
+<line x1="930.0" y1="277.4" x2="930.0" y2="277.4" stroke="#ffffff" stroke-width="1.6" opacity="0.85"/>
+<line x1="925.0" y1="277.4" x2="935.0" y2="277.4" stroke="#ffffff" stroke-width="1.6" opacity="0.85"/>
+<line x1="925.0" y1="277.4" x2="935.0" y2="277.4" stroke="#ffffff" stroke-width="1.6" opacity="0.85"/>
+<circle cx="930.0" cy="277.4" r="5.2" fill="#06070a" stroke="#ffffff" stroke-width="2.5"/>
+<text x="930.0" y="299.4" text-anchor="middle" fill="#ffffff" font-family="SF Mono, ui-monospace, monospace" font-size="11.5" font-weight="600">18.2 GiB</text>
+<line x1="1090.0" y1="277.4" x2="1090.0" y2="277.4" stroke="#ffffff" stroke-width="1.6" opacity="0.85"/>
+<line x1="1085.0" y1="277.4" x2="1095.0" y2="277.4" stroke="#ffffff" stroke-width="1.6" opacity="0.85"/>
+<line x1="1085.0" y1="277.4" x2="1095.0" y2="277.4" stroke="#ffffff" stroke-width="1.6" opacity="0.85"/>
+<circle cx="1090.0" cy="277.4" r="5.2" fill="#06070a" stroke="#ffffff" stroke-width="2.5"/>
+<text x="1090.0" y="299.4" text-anchor="middle" fill="#ffffff" font-family="SF Mono, ui-monospace, monospace" font-size="11.5" font-weight="600">18.2 GiB</text>
+<line x1="1250.0" y1="277.4" x2="1250.0" y2="277.4" stroke="#ffffff" stroke-width="1.6" opacity="0.85"/>
+<line x1="1245.0" y1="277.4" x2="1255.0" y2="277.4" stroke="#ffffff" stroke-width="1.6" opacity="0.85"/>
+<line x1="1245.0" y1="277.4" x2="1255.0" y2="277.4" stroke="#ffffff" stroke-width="1.6" opacity="0.85"/>
+<circle cx="1250.0" cy="277.4" r="5.2" fill="#06070a" stroke="#ffffff" stroke-width="2.5"/>
+<text x="1250.0" y="299.4" text-anchor="middle" fill="#ffffff" font-family="SF Mono, ui-monospace, monospace" font-size="11.5" font-weight="600">18.2 GiB</text>
+</svg>
+  </div>
+  <footer>
+    <div>Fixed config: block8 + DFlash 2 mlp-q4 + q8-dense + --no-suffix + lossless Leviathan (T_draft=0.70, min_p=0, top_k=0) | Error bars: 95% CI (Student&#x27;s t, n=5)</div>
+    <span class="brand-link">jackryan.ai</span>
+  </footer>
+</div>
+
+<script>
+(function () {
+  const canvas = document.getElementById('starfield');
+  const ctx = canvas.getContext('2d');
+  let seed = 20261211;
+  function rand() {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  }
+  function draw() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = window.innerWidth || 1440;
+    const h = window.innerHeight || 860;
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    ctx.fillStyle = '#06070a';
+    ctx.fillRect(0, 0, w, h);
+
+    const g1 = ctx.createRadialGradient(w * 0.22, h * 0.20, 0, w * 0.22, h * 0.20, w * 0.55);
+    g1.addColorStop(0, 'rgba(72, 132, 240, 0.12)');
+    g1.addColorStop(1, 'rgba(6, 7, 10, 0)');
+    ctx.fillStyle = g1;
+    ctx.fillRect(0, 0, w, h);
+
+    const g2 = ctx.createRadialGradient(w * 0.80, h * 0.78, 0, w * 0.80, h * 0.78, w * 0.45);
+    g2.addColorStop(0, 'rgba(130, 180, 255, 0.09)');
+    g2.addColorStop(1, 'rgba(6, 7, 10, 0)');
+    ctx.fillStyle = g2;
+    ctx.fillRect(0, 0, w, h);
+
+    seed = 20261211;
+    const count = Math.floor((w * h) / 4800);
+    for (let i = 0; i < count; i++) {
+      const x = rand() * w;
+      const y = rand() * h;
+      const r = rand() < 0.88 ? 0.65 + rand() * 0.7 : 1.3 + rand() * 1.1;
+      const alpha = 0.16 + rand() * 0.65;
+      const blueTint = rand() < 0.45;
+      ctx.fillStyle = blueTint
+        ? `rgba(175, 212, 255, ${alpha.toFixed(2)})`
+        : `rgba(247, 250, 255, ${alpha.toFixed(2)})`;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+      if (r > 1.7) {
+        const glow = ctx.createRadialGradient(x, y, 0, x, y, r * 5);
+        glow.addColorStop(0, `rgba(175, 212, 255, ${(alpha * 0.35).toFixed(2)})`);
+        glow.addColorStop(1, 'rgba(175, 212, 255, 0)');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(x, y, r * 5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+  draw();
+})();
+</script>
+
+</body>
+</html>

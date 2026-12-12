@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>ModelSmith Inkling Benchmark Showcase</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; background: #06070a; color: #f1f5f9; line-height: 1.5; font-size: 14px; padding: 36px 24px 64px; }
+  .wrap { max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: 24px; }
+  header { border-bottom: 1px solid rgba(158,197,255,0.16); padding-bottom: 20px; }
+  header h1 { font-size: 28px; font-weight: 700; letter-spacing: -0.02em; color: #ffffff; }
+  header p { color: #94a3b8; margin-top: 6px; font-size: 14.5px; }
+  .badges { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .badge { font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; padding: 4px 10px; border-radius: 999px; background: rgba(158,197,255,0.12); border: 1px solid rgba(158,197,255,0.28); color: #9ec5ff; }
+  .box { background: #0c0f16; border: 1px solid rgba(158,197,255,0.14); border-radius: 12px; padding: 20px; }
+  .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+  @media (max-width: 720px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .kpi { background: #0c0f16; border: 1px solid rgba(158,197,255,0.16); border-radius: 12px; padding: 16px; }
+  .kpi-l { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #94a3b8; }
+  .kpi-v { font-size: 26px; font-weight: 700; font-family: ui-monospace, Menlo, monospace; color: #9ec5ff; margin-top: 4px; }
+  .kpi-s { font-size: 12px; color: #94a3b8; margin-top: 4px; }
+  .charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+  @media (max-width: 860px) { .charts { grid-template-columns: 1fr; } }
+  .chart-card { background: #0c0f16; border: 1px solid rgba(158,197,255,0.14); border-radius: 12px; padding: 14px; }
+  .chart-card:first-child, .chart-card:last-child { grid-column: 1 / -1; }
+  .chart-card img { width: 100%; height: auto; border-radius: 8px; display: block; }
+  .chart-card figcaption { font-size: 12.5px; color: #cbd5e1; margin-top: 10px; }
+  h3 { font-size: 16px; font-weight: 600; color: #ffffff; margin-bottom: 6px; }
+  .note { font-size: 12.5px; color: #94a3b8; margin-bottom: 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: 8px 10px; text-align: right; border-bottom: 1px solid rgba(148,163,184,0.14); font-family: ui-monospace, Menlo, monospace; }
+  th:first-child, td:first-child { text-align: left; font-family: -apple-system, sans-serif; }
+  th { font-size: 11.5px; color: #9ec5ff; font-weight: 600; }
+  tr:last-child td { border-bottom: none; }
+  footer { text-align: right; font-size: 12px; color: #64748b; padding-top: 8px; }
+</style></head><body><div class="wrap">
+  <header>
+    <h1>ModelSmith Inkling Benchmark Showcase</h1>
+    <p>Statistically defensible single-stream (batch_size = 1) Apple Silicon benchmarks on vanilla thinkingmachines/Inkling-2-Mini + DFlash 2 across 1K to 128K non-repetitive Coding and Prose prompts (120 interleaved M5 Max trials + Metal 3.2 fallback validation).</p>
+    <div class="badges">
+      <span class="badge">Apple M5 Max (40c Metal 4 NAX)</span>
+      <span class="badge">Universal macOS 15.0+ (--force-metal3)</span>
+      <span class="badge">562.86 / 614 GB/s Raw DRAM BW (91.7%)</span>
+      <span class="badge">Leviathan Chi2 PASS (0.00128 max err)</span>
+    </div>
+  </header>
+  <div class="kpis">
+    <div class="kpi"><div class="kpi-l">2K / 8K Prefill</div><div class="kpi-v">2,499 / 2,264</div><div class="kpi-s">tok/s (CV 0.78-2.30%)</div></div>
+    <div class="kpi"><div class="kpi-l">128K Prefill</div><div class="kpi-v">1,104</div><div class="kpi-s">tok/s (27.65 GiB Metal)</div></div>
+    <div class="kpi"><div class="kpi-l">8K Coding Decode</div><div class="kpi-v">137.0</div><div class="kpi-s">tok/s (peak 153.7 @ 1K)</div></div>
+    <div class="kpi"><div class="kpi-l">Metal 3 Fallback</div><div class="kpi-v">85-99.9%</div><div class="kpi-s">step HW eff (M1-M4 Macs)</div></div>
+  </div>
+  <div class="charts"><figure class="chart-card"><img src="charts/06_hero_summary.png" alt="Hero Summary: Prefill, Decode & SpecDec Efficiency (1K to 128K)"/><figcaption>Hero Summary: Prefill, Decode & SpecDec Efficiency (1K to 128K)</figcaption></figure><figure class="chart-card"><img src="charts/01_prefill_throughput.png" alt="Prefill Throughput (2K to 128K, Coding, 95% Student-t CI)"/><figcaption>Prefill Throughput (2K to 128K, Coding, 95% Student-t CI)</figcaption></figure><figure class="chart-card"><img src="charts/02_prefill_latency_ttft.png" alt="Time-to-First-Token Latency (TTFT, 2K to 128K)"/><figcaption>Time-to-First-Token Latency (TTFT, 2K to 128K)</figcaption></figure><figure class="chart-card"><img src="charts/03_decode_throughput.png" alt="Sustained Single-Stream Decode (1K to 128K, 1,024 Output Tokens)"/><figcaption>Sustained Single-Stream Decode (1K to 128K, 1,024 Output Tokens)</figcaption></figure><figure class="chart-card"><img src="charts/04_specdec_efficiency.png" alt="DFlash 2 Speculative Acceptance & Speedup vs M=1 Baseline"/><figcaption>DFlash 2 Speculative Acceptance & Speedup vs M=1 Baseline</figcaption></figure><figure class="chart-card"><img src="charts/05_peak_memory.png" alt="Peak Unified Memory Footprint (RSS & Metal Allocation, 1K to 128K)"/><figcaption>Peak Unified Memory Footprint (RSS & Metal Allocation, 1K to 128K)</figcaption></figure></div>
+  <div class="box">
+    <h3>M5 Max Prefill & Sustained Decode Summary (n = 5 per cell, 1,024 Output Tokens, 95% Student-t CI)</h3>
+    <div class="note">Fixed CLI: --draft-mode block8 --df2-quant mlp-q4 --q8-dense --no-suffix --leviathan --draft-temp-scale 0.70 --min-p 0.0 --top-k 0</div>
+    <table>
+      <thead><tr><th>Context</th><th>Prefill Wall (tok/s)</th><th>TTFT (ms)</th><th>Coding T=0 (tok/s)</th><th>Prose T=0.7 (tok/s)</th><th>Peak Metal (GiB)</th></tr></thead>
+      <tbody>
+        <tr><td>1K (1,024)</td><td>2,499.0 (2K)</td><td>819.6 (2K)</td><td>124.14 [90.7, 157.6]</td><td>85.78 [78.6, 93.0]</td><td>23.71</td></tr>
+        <tr><td>4K (4,096)</td><td>2,356.2</td><td>1,739.7</td><td>93.13 [73.5, 112.8]</td><td>79.35 [75.1, 83.6]</td><td>23.80</td></tr>
+        <tr><td>8K (8,192)</td><td>2,263.6</td><td>3,620.6</td><td>136.96 [129.1, 144.8]</td><td>77.51 [66.3, 88.8]</td><td>23.93</td></tr>
+        <tr><td>32K (32,768)</td><td>1,728.1</td><td>18,964.6</td><td>98.14 [65.2, 131.0]</td><td>71.53 [68.8, 74.3]</td><td>24.68</td></tr>
+        <tr><td>64K (65,536)</td><td>1,417.0</td><td>46,298.8</td><td>94.25 [75.9, 112.6]</td><td>68.14 [57.2, 79.1]</td><td>25.68</td></tr>
+        <tr><td>128K (131,072)</td><td>1,103.8</td><td>118,830.8</td><td>85.86 [55.3, 116.4]</td><td>52.35 [44.3, 60.5]</td><td>27.68</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="box">
+    <h3>Cross-Mac Metal 4.0 NAX & Metal 3.2 Fallback Matrix (8K Context)</h3>
+    <div class="note">M5 Max Metal 4 and --force-metal3 are direct 5-trial measurements; M5 Pro/Ultra and M3/M4 Max are bandwidth-scaled projections.</div>
+    <table>
+      <thead><tr><th>Apple Silicon Mac</th><th>DRAM BW</th><th>Backend</th><th>Status</th><th>8K M=1 Base</th><th>8K Coding T=0</th><th>8K Prose T=0.7</th></tr></thead>
+      <tbody>
+        <tr><td>M5 Max (40-core)</td><td>614 GB/s</td><td>Metal 4.0 NAX</td><td>Measured</td><td>74.9 tok/s</td><td>137.0 tok/s</td><td>77.5 tok/s</td></tr>
+        <tr><td>M5 Max (--force-metal3)</td><td>614 GB/s</td><td>Metal 3.2 SG</td><td>Measured</td><td>74.9 tok/s</td><td>106.4 tok/s</td><td>65.8 tok/s</td></tr>
+        <tr><td>M5 Ultra (80-core)</td><td>1,200 GB/s</td><td>Metal 4.0 NAX</td><td>Projected</td><td>~146.4 tok/s</td><td>~267.7 tok/s</td><td>~151.5 tok/s</td></tr>
+        <tr><td>M5 Pro (20-core)</td><td>307 GB/s</td><td>Metal 4.0 NAX</td><td>Projected</td><td>~37.5 tok/s</td><td>~68.5 tok/s</td><td>~38.8 tok/s</td></tr>
+        <tr><td>M4 Max (40-core)</td><td>546 GB/s</td><td>Metal 3.2 SG</td><td>Projected</td><td>~66.6 tok/s</td><td>~94.6 tok/s</td><td>~58.5 tok/s</td></tr>
+        <tr><td>M3 Max (40-core)</td><td>400 GB/s</td><td>Metal 3.2 SG</td><td>Projected</td><td>~48.8 tok/s</td><td>~69.3 tok/s</td><td>~42.9 tok/s</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <footer>ModelSmith Inkling | jackryan.ai</footer>
+</div></body></html>

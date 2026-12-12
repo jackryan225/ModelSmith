@@ -1,0 +1,41 @@
+NOTICE & UPSTREAM ATTRIBUTION
+=============================
+
+inkling2-metal-turbo builds on and interfaces with the following upstream projects,
+models, and algorithms. Model weights are NOT bundled in this repository and remain
+governed by their respective upstream licenses.
+
+1. Upstream Engine Foundation (`inkling2-metal`)
+   - The core target inference runtime (`inkling2-metal-opt-v2/`) is derived from
+     `inkling2-metal`, a standalone bare-metal C++20 / Objective-C++ / Metal 4.0
+     inference engine for Inkling-2-Mini on Apple Silicon (zero-copy `mmap`
+     safetensors loader, `o200k` BPE tokenizer, 48-virtual-layer looped MoE walk,
+     NVFP4/MXFP8 expert kernels, and speculative tree verification).
+   - Modifications in this repository add Metal 4.0 NAX Q8G64 double-buffered
+     Split-K linears, exact-FP32 Split-K2 cross-pass controllers, fused SIMD top-8
+     router+plan kernels, compile-time unrolled `CNT=2,3,4` FP32 NVFP4/MXFP8 MoE
+     kernels, TG-cached fused MoE output reduction, and zero-copy GPU sparse logits.
+
+2. Target Model (`thinkingmachines/Inkling-2-Mini`)
+   - Architecture, quantization layout (NVFP4 L0..19, MXFP8 L20..23, 48-visit
+     looped sparse MoE, rank-64 cross-pass controllers, `sconv4`), and `o200k`
+     vocabulary by Thinking Machines Lab:
+     https://huggingface.co/thinkingmachines/Inkling-2-Mini
+
+3. Speculative Drafter (`incoai/Inkling-2-Mini-DFlash2`)
+   - 5-layer non-causal block-diffusion drafter architecture, 2-tap dynamic
+     depthwise convolution, and rank-256 bilinear candidate path selector by IncoAI:
+     https://huggingface.co/incoai/Inkling-2-Mini-DFlash2
+   - Native Metal 4.0 implementation (`dflash2_inkling2_v2/`) adds load-time
+     MSE-optimal Q4G64 / hybrid-Q4 quantization, zero-reduce In-TG Split-K NAX
+     GEMMs, and fused SwiGLU-Q8 quantization.
+
+4. Algorithmic & Systems References
+   - Leviathan, Kalman, Matias (2023), "Fast Inference from Transformers via
+     Speculative Decoding": exact lossless stochastic rejection sampling.
+   - Miao et al. (2024), "SpecInfer: Accelerating Generative Large Language Model
+     Serving with Tree-based Speculative Inference and Verification": sequential
+     without-replacement multi-child tree verification.
+   - Basalt (Copyright (c) 2026 Jesús Gulfo, MIT License): 1-pass 2-bit screened
+     LM head shortlist + exact BF16 rescore design pattern.
+   - `mlx-dspark`: zero-cost CPU n-gram suffix lookup cache concept.

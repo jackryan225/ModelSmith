@@ -1,0 +1,80 @@
+# Software Engineering Context (systems_c_sdk_headers, target_ctx=1024)
+The following open-source code excerpts come from Open-source C/C++ systems, crypto, networking, and multimedia SDK headers (FFmpeg, OpenSSL 3, libuv, fmt, Cairo, HDF5, OpenEXR, Darwin POSIX).
+
+ ===== File: mach/machine/boolean.h =====
+/*
+ * Copyright (c) 2000-2007 Apple Inc. All rights reserved.
+ *
+ * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
+ *
+ * This file contains Original Code and/or Modifications of Original Code
+ * as defined in and that are subject to the Apple Public Source License
+ * Version 2.0 (the 'License'). You may not use this file except in
+ * compliance with the License. The rights granted to you under the License
+ * may not be used to create, or enable the creation or redistribution of,
+ * unlawful or unlicensed copies of an Apple operating system, or to
+ * circumvent, violate, or enable the circumvention or violation of, any
+ * terms of an Apple operating system software license agreement.
+ *
+ * Please obtain a copy of the License at
+ * http://www.opensource.apple.com/apsl/ and read it before using this file.
+ *
+ * The Original Code and all software distributed under the License are
+ * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
+ * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
+ * INCLUDING WITHOUT LIMITATION, ANY WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
+ * Please see the License for the specific language governing rights and
+ * limitations under the License.
+ *
+ * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
+ */
+
+#ifndef _MACH_MACHINE_BOOLEAN_H_
+#define _MACH_MACHINE_BOOLEAN_H_
+
+#if defined (__i386__) || defined(__x86_64__)
+#include "mach/i386/boolean.h"
+#elif defined (__arm__) || defined (__arm64__)
+#include "mach/arm/boolean.h"
+#else
+#error architecture not supported
+#endif
+
+#endif /* _MACH_MACHINE_BOOLEAN_H_ */
+
+// ===== File: include/apache2/modperl_gtop.h =====
+#ifndef MODPERL_GTOP_H
+#define MODPERL_GTOP_H
+
+#ifndef MP_TRACE
+#    undef MP_USE_GTOP
+#endif
+
+#ifdef MP_USE_GTOP
+/* prevent undef symbol errors (glibtop_error_vr) */
+#define __GLIBTOP_ERROR_H__
+#include <glibtop.h>
+#include <glibtop/open.h>
+#include <glibtop/close.h>
+#ifndef GTOP_2_5_PLUS
+#include <glibtop/xmalloc.h>
+#endif
+#include <glibtop/parameter.h>
+#include <glibtop/union.h>
+#include <glibtop/sysdeps.h>
+
+#define MP_GTOP_SSS 16
+
+typedef struct {
+    char size[MP_GTOP_SSS];
+    char vsize[MP_GTOP_SSS];
+    char resident[MP_GTOP_SSS];
+    char share[MP_GTOP_SSS];
+    char rss[MP_GTOP_SSS];
+}
+
+---
+
+## Software Engineering Task
+Grounded in the systems C/C++ networking, media, and POSIX headers above, implement a complete, self-contained C++20 lock-free ring-buffer and zero-copy media packet demuxer/scheduler (`SPSCRingBuffer<T>`, `PacketArena`, `MediaTrackDemuxer`, `ClockSynchronizer`, `JitterBuffer`). Use acquire/release atomics, cache-line padding to prevent false sharing, monotonic PTS/DTS reordering with wrap-around handling, backpressure watermarks, and a complete `main()` multithreaded stress test and unit suite verifying zero packet loss and deterministic ordering. Provide the entire implementation in full (target >= 350 lines of clean C++20).

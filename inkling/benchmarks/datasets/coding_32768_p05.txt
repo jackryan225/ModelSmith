@@ -1,0 +1,2644 @@
+# Software Engineering Context (homebrew_ruby_npm_js, target_ctx=32768)
+The following open-source code excerpts come from Open-source Homebrew package manager Ruby codebase and npm CLI JavaScript modules.
+
+) }
+      rescue OSV::Error => e
+        @vuln_errors[id] = e
+        raise
+      end
+
+      sig { params(id: String).returns(T.nilable(Vulnerability)) }
+      def load_vulnerability(id)
+        Vulnerability.new(OSV.vulnerability(id))
+      rescue OSV::Error => e
+        raise if @strict_upstream
+
+        odebug "OSV.vulnerability(#{id}) failed: #{e.message}"
+        nil
+      end
+
+      sig { params(hits: T::Array[Hit]).returns(T::Array[Hit]) }
+      def dedup_by_aliases(hits)
+        groups = T.let([], T::Array[T::Array[Hit]])
+        pending = hits.dup
+        until pending.empty?
+          first = pending.shift
+          raise ArgumentError, "Cannot start an empty alias group" if first.nil?
+
+          # Evidence provenance can legitimately lead to several vulnerabilities,
+          # so only the vulnerability's own identifiers connect hits.
+          identifiers = T.let({}, T::Hash[String, T::Boolean])
+          first.vulnerability.identifiers.each { |identifier| identifiers[identifier] = true }
+          group = T.let([first], T::Array[Hit])
+          loop do
+            connected, remaining = pending.partition do |hit|
+              hit.vulnerability.identifiers.any? { |identifier| identifiers.key?(identifier) }
+            end
+            break if connected.empty?
+
+            connected.each do |hit|
+              hit.vulnerability.identifiers.each { |identifier| identifiers[identifier] = true }
+            end
+            group.concat(connected)
+            pending = remaining
+          end
+          groups << group
+        end
+
+        groups.map do |group|
+          next group.fetch(0) if group.one?
+
+          # Members of one alias family usually share a `canonical_id`, so the
+          # record id is what actually settles the order for most groups. Rank
+          # once so the merged evidence order is fixed too, not just the primary.
+          ranked = group.sort_by { |h| [-STRATEGY_PRECISION.fetch(h.strategy), h.canonical_id, h.vulnerability.id] }
+          Hit.new(vulnerability: ranked.fetch(0).vulnerability,
+                  evidence:      ranked.flat_map(&:evidence).uniq)
+        end
+      end
+
+      # Evaluate `hit` against every evidence's subject, each against the
+      # record that evidence was matched against, and aggregate: `:affected` if
+      # any subject is affected (a fixed primary must not hide an affected
+      # resource, or vice versa), else unknown if any subject is unresolved,
+      # else `:fixed` if any is fixed, else
+      # `:not_applicable` only when every comparable subject says so. Returns
+      # `[status, evidence]` where `evidence` is the one whose result was
+      # chosen (used by {#first_fixed_version} and for the emitted record's
+      # resource attribution), or `nil` if no evidence produced a checkable
+      # answer. A current prerelease ambiguity needs an explicit reviewed state.
+      sig {
+        params(hit: Hit, formula_name: T.nilable(String))
+          .returns(T.nilable([Vulnerability::RangeStatus, Evidence]))
+      }
+      def range_status(hit, formula_name: nil)
+        override = @overrides&.advisory_override(formula_name, hit.identifiers) if formula_name
+        return if !override&.state && current_prerelease_boundary?(hit)
+
+        subjects = hit.evidence
+                      .reject { |ev| ev.strategy == :distro && ev.subject_version.nil? }
+                      .group_by(&:resource)
+                      .map do |_, evidence|
+          results = evidence.filter_map do |ev|
+            status = evidence_range_status(ev, ev.subject_version)
+            [status, ev] if status
+          end
+          results.find { |s, _| s.affected? } || results.find { |s, _| s.fixed? } || results.first
+        end
+        results = subjects.compact
+        selected = results.find { |s, _| s.affected? }
+        selected ||= results.find { |s, _| s.fixed? } || results.first unless subjects.include?(nil)
+        return selected unless override
+
+        status, evidence = selected ||
+                           (results.find { |candidate, _| candidate.state == override.state } if override.state) ||
+                           [nil, hit.primary_evidence]
+        state = override.state || status&.state
+        return selected unless state
+
+        fixed_in = override.fixed_in_overridden ? override.fixed_in : status&.fixed_in
+        [Vulnerability::RangeStatus.new(state:, fixed_in:).freeze, evidence]
+      end
+
+      # Reuse the same ambiguity rule as historical observations for every
+      # current subject, including evidence retained from other aliases.
+      sig { params(hit: Hit).returns(T::Boolean) }
+      def current_prerelease_boundary?(hit)
+        hit.evidence.any? { |ev| evidence_prerelease_boundary?(ev, ev.subject_version) }
+      end
+
+      # CPANSA uses its own constraints rather than the attached OSV ranges.
+      sig { params(evidence: Evidence, version: T.nilable(String)).returns(T::Boolean) }
+      def evidence_prerelease_boundary?(evidence, version)
+        return false if evidence.strategy == :cpansa || version.nil?
+
+        evidence.source_record&.prerelease_boundary?(evidence.ecosystem, evidence.name, version) || false
+      end
+
+      sig {
+        params(evidence: Evidence, subject_version: T.nilable(String))
+          .returns(T.nilable(Vulnerability::RangeStatus))
+      }
+      def evidence_range_status(evidence, subject_version)
+        return if subject_version.nil?
+
+        if evidence.strategy == :cpansa
+          adv = evidence.advisory
+          CPANSec.range_status(adv, subject_version) if adv
+        else
+          evidence.source_record&.range_status(evidence.ecosystem, evidence.name, subject_version)
+        end
+      end
+
+      # Emit a candidate `BREW-*` OSV record for `hit` against `formula`.
+      #
+      # `first_fixed` is the {PkgVersion} at which Homebrew first shipped a fix
+      # (from {#first_fixed_version} or a hand-set value), and
+      # `first_introduced` is the first affected Homebrew version (from
+      # {#first_introduced_version} or {#first_reintroduced_version}). Otherwise
+      # {#range_status} is consulted: `affected? == false` sets
+      # `fixed: pkg_version` and `ecosystem_specific.fix: "bump"`;
+      # `affected? == true` (or no comparable range) emits no `fixed` event and
+      # `fix: null`. As with {OsvExport.record_for}, {OsvExport.merge_existing}
+      # preserves on-disk `ranges` on rewrite so a hand-corrected boundary
+      # sticks. With `history`, emit all reconstructed intervals and derive
+      # fix metadata from the last interval, including a final open interval.
+      sig {
+        params(formula: Formula, hit: Hit, first_fixed: T.nilable(String),
+               first_introduced: T.nilable(String), history: T.nilable(ReconciledHistory), now: Time)
+          .returns(T::Hash[Symbol, T.untyped])
+      }
+      def to_brew_record(formula, hit, first_fixed: nil, first_introduced: nil, history: nil, now: Time.now.utc)
+        vuln = hit.vulnerability
+        timestamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+        status, status_evidence = range_status(hit, formula_name: formula.name)
+
+        if history && (history.state != :range || history.intervals.empty? ||
+                       history.intervals.any? { |interval| !interval.valid? })
+          raise ArgumentError, "Candidate history must contain valid affected intervals"
+        end
+
+        fixed = history ? history.fixed : first_fixed
+        fixed ||= formula.pkg_version.to_s if !history && status&.fixed?
+        events = if history
+          history.events
+        else
+          range_events = T.let([], T::Array[T::Hash[Symbol, String]])
+          range_events << { introduced: first_introduced || "0" }
+          range_events << { fixed: } if fixed
+          range_events
+        end
+
+        record = {
+          schema_version:    OsvExport::SCHEMA_VERSION,
+          id:                record_id(formula, hit),
+          published:         timestamp,
+          modified:          timestamp,
+          upstream:          hit.identifiers,
+          affected:          [affected_entry(formula, hit, events, fixed, status, status_evidence)],
+          database_specific: {
+            source:            "matched",
+            strategy:          hit.strategy.to_s,
+            confidence:        confidence_for(hit, status),
+            upstream_evidence: hit.evidence.map { |e| e.to_h.except(:advisory, :source_record).compact }.uniq,
+          },
+        }
+
+        if history
+          record.fetch(:affected).fetch(0).fetch(:ecosystem_specific)[:range_state] = fixed ? "fixed" : "affected"
+        end
+
+        if status.nil? && current_prerelease_boundary?(hit)
+          record[:database_specific][:review_reason] = "prerelease_boundary"
+        end
+
+        record[:summary] = vuln.summary if vuln.summary
+        record[:details] = vuln.details if vuln.details
+        record[:severity] = vuln.severity_entries if vuln.severity_entries.any?
+        if (refs = vuln.references).any?
+          record[:references] = refs.uniq { |r| [r["type"], URI::RFC2396_PARSER.unescape(r["url"].to_s)] }
+        end
+
+        record
+      end
+
+      sig { params(formula: Formula, hit: Hit).returns(String) }
+      def record_id(formula, hit)
+        OsvExport.record_id(formula, hit.canonical_id)
+      end
+
+      sig { params(formula: Formula, hit: Hit).returns(T::Array[String]) }
+      def record_ids(formula, hit)
+        ([record_id(formula, hit)] + hit.identifiers.map { |id| OsvExport.record_id(formula, id) }).uniq
+      end
+
+      sig {
+        params(hit: Hit, status: T.nilable(Vulnerability::RangeStatus)).returns(String)
+      }
+      def confidence_for(hit, status)
+        base = CONFIDENCE.fetch(hit.strategy)
+        return base if status
+
+        # No comparable range: the reviewer must set the boundary by hand.
+        if base == "high"
+          "medium"
+        else
+          "low"
+        end
+      end
+
+      sig {
+        params(formula: Formula, hit: Hit, events: T::Array[T::Hash[Symbol, String]],
+               fixed: T.nilable(String), status: T.nilable(Vulnerability::RangeStatus),
+               status_evidence: T.nilable(Evidence))
+          .returns(T::Hash[Symbol, T.untyped])
+      }
+      def affected_entry(formula, hit, events, fixed, status, status_evidence)
+        eco = { fix: fixed ? "bump" : nil }
+        eco[:range_state] = status.state.to_s if status
+        eco[:upstream_fixed_in] = status.fixed_in if status&.fixed_in
+        # Attribute the resource whose subject decided the state, falling back
+        # to the highest-precision evidence when nothing was comparable.
+        if (resource = status_evidence&.resource || hit.resource)
+          eco[:resource] = resource
+          eco[:resource_purl] = (status_evidence if status_evidence&.resource)&.key ||
+                                hit.evidence.find { |e| e.resource == resource }&.key
+        end
+        {
+          package:            {
+            ecosystem: OsvExport::ECOSYSTEM,
+            name:      formula.name,
+            purl:      OsvExport.purl(formula.name),
+          },
+          ranges:             [{ type: "ECOSYSTEM", events: }],
+          ecosystem_specific: eco,
+        }
+      end
+
+      # Walk homebrew-core git history (newest first) via {History} and return
+      # the `pkg_version` at the oldest revision where the aggregate of every
+      # checkable subject is still `:fixed`. Re-running the full per-evidence
+      # range check with each revision's subject versions keeps `last_affected`
+      # and exclusive-bound semantics intact and stops as soon as any subject
+      # (primary or a resource) drops back into `:affected`, so a primary fixed
+      # at 2.0 with a resource fixed at 3.0 yields 3.0.
+      #
+      # Returns:
+      # - `nil` when the current aggregate is not `:fixed`.
+      # - `:never_affected` when the walk reaches `:not_applicable` (or the
+      #   start of the formula's history) without ever seeing `:affected`,
+      #   i.e. Homebrew jumped from a version below `introduced` straight past
+      #   `fixed` and never shipped an affected build. The caller drops the
+      #   candidate rather than emitting `{introduced: "0", fixed: <first>}`.
+      # - `:history_unavailable` when the tap is a shallow clone, the formula
+      #   has no git history or a revision cannot be loaded or compared, so the
+      #   caller can skip the candidate rather than inventing a boundary. This
+      #   includes a version that moved backwards, leaving no later fixed
+      #   version above the affected one.
+      # - `:shared_fixed_version` when the current `pkg_version` also has an
+      #   affected build, so no released version is fixed yet.
+      # - a `pkg_version` String when the walk hits `:affected`. A fix that
+      #   changed a resource without a revision bump shares its version with
+      #   affected builds, which the version cannot distinguish, so the boundary
+      #   is the next version with only fixed builds.
+      sig { params(formula: Formula, hit: Hit).returns(T.nilable(T.any(String, Symbol))) }
+      def first_fixed_version(formula, hit)
+        return unless range_status(hit, formula_name: formula.name)&.first&.fixed?
+
+        fixed_versions = T.let([formula.pkg_version], T::Array[PkgVersion])
+        result = @history.walk(formula) do |old|
+          aggregate = aggregate_state_at(old, hit)
+          version = old.pkg_version
+          case aggregate
+          when :fixed
+            fixed_versions << version if fixed_versions.last != version
+            nil
+          when :affected
+            later = fixed_versions.take_while { |fixed| fixed != version }
+            boundary = later.last
+            if boundary.nil?
+              :shared_fixed_version
+            elsif boundary > version
+              boundary.to_s
+            else
+              :history_unavailable
+            end
+          when :not_applicable then :never_affected
+          when nil then :history_unavailable
+          else raise TypeError, "unexpected historical aggregate: #{aggregate.inspect}"
+          end
+        end
+        result || :never_affected
+      end
+
+      # Reconstruct every representable affected interval from complete history.
+      # Callers can emit new candidates or reconcile matched records; generated
+      # patch-fix records must retain their annotation-based ranges.
+      # Unlike first_fixed_version, this must visit builds before the first
+      # transition, including below-introduced versions and removed resources.
+      # An unresolved or protected result never supplies replacement boundaries.
+      sig {
+        params(formula: Formula, hit: Hit, require_resource_presence: T::Boolean,
+               reuse_platforms: T::Boolean).returns(ReconciledHistory)
+      }
+      def reconcile_history(formula, hit, require_resource_presence: false, reuse_platforms: false)
+        if preserve_homebrew_ranges?(formula.name, hit.identifiers)
+          return ReconciledHistory.new(state: :preserved, reasons: [])
+        end
+
+        unseen = if require_resource_presence
+          hit.evidence.select(&:resource).dup
+        else
+          []
+        end
+        # Matching metadata alone does not identify an observation: constraints
+        # and the alias family (including patch annotations) must also agree.
+        observation_key = [hit.identifiers, hit.evidence]
+        observe = lambda do |build|
+          unseen.reject! do |ev|
+            present, version = subject_version_at(build, ev)
+            present && !version.nil?
+          end
+          if reuse_platforms && @history.platform_independent?(build)
+            cached = @reconciliation_observations[build] ||= {}
+            cached[observation_key] ||= reconciliation_observation(build, hit)
+          else
+            reconciliation_observation(build, hit)
+          end
+        end
+        observations = [observe.call(formula)]
+        result = @history.walk(formula, complete: true, reuse_platforms:) do |old|
+          observations << observe.call(old)
+          nil
+        end
+        reasons = observations.flat_map(&:reasons)
+        reasons << :resource_not_found if unseen.any?
+        reasons << :history_unavailable unless result.nil?
+        if @overrides&.advisory_override(formula.name, hit.identifiers)
+          reasons << :upstream_override_requires_review
+        end
+
+        intervals = T.let([], T::Array[Interval])
+        observations.sort_by(&:version).chunk_while { |left, right| left.version == right.version }.each do |builds|
+          version = builds.fetch(0).version
+          previous = intervals.last
+          if builds.any? { |build| build.state == :affected }
+            intervals << Interval.new(introduced: version.to_s) if previous.nil? || previous.fixed
+          elsif previous && previous.fixed.nil?
+            intervals[-1] = previous.with(fixed: version.to_s)
+          end
+        end
+        if intervals.last&.fixed.nil? && intervals.any? &&
+           observations.none? { |row| row.version == formula.pkg_version && row.state == :affected }
+          reasons << :unrepresentable_interval
+        end
+
+        if observations.any? do |row|
+          row.patched && (intervals.empty? || intervals.any? do |interval|
+            fixed = interval.fixed
+            row.version >= PkgVersion.parse(interval.introduced) && (!fixed || row.version <= PkgVersion.parse(fixed))
+          end)
+        end
+          reasons << :advisory_patch_requires_review
+        end
+
+        return ReconciledHistory.new(state: :unresolved, reasons: reasons.uniq.sort) if reasons.any?
+        return ReconciledHistory.new(state: :never_affected, reasons: []) if intervals.empty?
+
+        ReconciledHistory.new(state: :range, intervals:, reasons: [])
+      end
+
+      # Preserve disagreements within an upstream alias family and unknown
+      # subjects even when another subject is affected. Both prevent a history
+      # rewrite, although ordinary matching can still report the affected hit.
+      sig { params(formula: Formula, hit: Hit).returns(HistoricalObservation) }
+      def reconciliation_observation(formula, hit)
+        reasons = T.let([], T::Array[Symbol])
+        subjects = hit.evidence
+                      .reject { |ev| ev.strategy == :distro && ev.subject_version.nil? }
+                      .group_by { |ev| [ev.ecosystem, ev.name, ev.resource] }
+                      .map do |_, evidence|
+          states = evidence.map do |ev|
+            next :unknown if ev.subject_version.nil?
+
+            present, version = subject_version_at(formula, ev)
+            next(ev.resource ? :fixed : :subject_changed) unless present
+            next :prerelease_boundary if evidence_prerelease_boundary?(ev, version)
+
+            evidence_range_status(ev, version)&.state || :unknown
+          end.uniq
+          reasons << :uncomparable_source if states.include?(:unknown)
+          reasons << :subject_changed if states.include?(:subject_changed)
+          reasons << :prerelease_boundary if states.include?(:prerelease_boundary)
+          if states.include?(:affected) && states.intersect?([:fixed, :not_applicable])
+            reasons << :conflicting_upstream
+          end
+          states
+        end.flatten
+        reasons << :uncomparable_source if subjects.empty?
+        state = if subjects.include?(:affected)
+          :affected
+        elsif subjects.intersect?([:unknown, :subject_changed, :prerelease_boundary]) || subjects.empty?
+          :unknown
+        elsif subjects.include?(:fixed)
+          :fixed
+        else
+          :not_applicable
+        end
+
+        resolved = Scanner.resolved_ids(formula.serialized_patches)
+        formula.resources.each do |resource|
+          resource.patches.each do |patch|
+            resolved.concat(patch.resolves.map(&:upcase)) if patch.is_a?(ExternalPatch) || patch.is_a?(LocalPatch)
+          end
+        end
+        HistoricalObservation.new(version: formula.pkg_version, state:,
+                                  patched: resolved.intersect?(hit.identifiers.map(&:upcase)), reasons:)
+      end
+
+      # Return the earliest affected `pkg_version` for a new record. Check all
+      # history: one interval must cover every affected version and no version
+      # with only non-affected builds. A resource change without a revision bump
+      # leaves the shared version affected if any of its builds were affected.
+      # Unreadable history and unrepresentable intervals require manual review.
+      sig { params(formula: Formula, hit: Hit, first_fixed: T.nilable(String)).returns(T.any(String, Symbol)) }
+      def first_introduced_version(formula, hit, first_fixed: nil)
+        current_state = aggregate_state_at(formula, hit)
+        return :history_unavailable unless [:affected, :fixed].include?(current_state)
+
+        affected_versions = T.let([], T::Array[PkgVersion])
+        unaffected_versions = T.let([], T::Array[PkgVersion])
+        versions = if current_state == :affected
+          affected_versions
+        else
+          unaffected_versions
+        end
+        versions << formula.pkg_version
+        result = @history.walk(formula) do |old|
+          case aggregate_state_at(old, hit)
+          when :affected then affected_versions << old.pkg_version
+          when :fixed, :not_applicable then unaffected_versions << old.pkg_version
+          else next :history_unavailable
+          end
+          nil
+        end
+        return :history_unavailable unless result.nil?
+
+        introduced = affected_versions.min
+        return :history_unavailable unless introduced
+
+        fixed = PkgVersion.parse(first_fixed) if first_fixed
+        return :history_unavailable if fixed && affected_versions.any? { |version| version >= fixed }
+
+        unaffected_versions -= affected_versions
+        if unaffected_versions.any? { |version| version >= introduced && (!fixed || version < fixed) }
+          return :history_unavailable
+        end
+
+        introduced.to_s
+      rescue ArgumentError
+        :history_unavailable
+      end
+
+      # Return the lowest representable formula `pkg_version` in the newest
+      # contiguous affected run. This is the `introduced` boundary when a
+      # reviewed fixed range becomes affected again after a formula or resource
+      # regression, including a run whose version strings move backwards after
+      # a `version_scheme` change. After finding the transition, the remaining
+      # history is checked so the new interval cannot cover a known
+      # non-affected formula version.
+      # `:history_unavailable` means a revision could not be loaded or compared,
+      # or the formula's history is missing or shallow. `:not_reintroduced`
+      # means no representable transition was found in the available history.
+      sig { params(formula: Formula, hit: Hit).returns(T.nilable(T.any(String, Symbol))) }
+      def first_reintroduced_version(formula, hit)
+        return unless range_status(hit, formula_name: formula.name)&.first&.affected?
+
+        first_affected = T.let(formula.pkg_version.to_s, String)
+        transition_found = T.let(false, T::Boolean)
+        result = @history.walk(formula) do |old|
+          aggregate = aggregate_state_at(old, hit)
+          next :history_unavailable if aggregate.nil?
+
+          pkg_version = old.pkg_version.to_s
+          begin
+            historical = PkgVersion.parse(pkg_version)
+            boundary = PkgVersion.parse(first_affected)
+            if transition_found
+              next :not_reintroduced if aggregate != :affected && historical >= boundary
+            elsif aggregate == :affected
+              first_affected = pkg_version if historical < boundary
+            else
+              next :not_reintroduced if historical >= boundary
+
+              transition_found = true
+            end
+          rescue ArgumentError
+            next :history_unavailable
+          end
+          nil
+        end
+        return result unless result.nil?
+
+        transition_found ? first_affected : :not_reintroduced
+      end
+
+      sig { params(formula: Formula, hit: Hit).returns(T.nilable(Symbol)) }
+      def aggregate_state_at(formula, hit)
+        # Evidence built without a subject_version (distro queries, own-
+        # identity rows for a formula with no derivable tag) is deliberately
+        # uncheckable and must stay that way at historical revisions too;
+        # substituting the historical formula version would compare it
+        # against the distro record's distro-versioned range.
+        subjects = hit.evidence.reject { |ev| ev.subject_version.nil? }.group_by(&:resource)
+        results = subjects.flat_map do |_, evidence|
+          states = evidence.map do |ev|
+            present, subject = subject_version_at(formula, ev)
+            # Absence means this formula revision did not ship the vulnerable
+            # package. Treat it as fixed for boundary walking so a temporary
+            # removal can be the fix boundary while still allowing the walk to
+            # find an older affected revision.
+            next :absent unless present
+            next :unknown if subject.nil?
+            next :prerelease_boundary if evidence_prerelease_boundary?(ev, subject)
+
+            evidence_range_status(ev, subject)&.state || :unknown
+          end
+          # As in `range_status`, a source that cannot be compared (such as a
+          # commit-only GIT range) does not hide a comparison of the same
+          # subject from another source. Other subjects still fail closed.
+          states -= [:unknown] if states.intersect?([:affected, :fixed, :not_applicable])
+          states.map do |state|
+            next :fixed if state == :absent
+
+            state
+          end
+        end
+        return if results.empty? || results.include?(:prerelease_boundary)
+        return :affected if results.include?(:affected)
+        return if results.include?(:unknown)
+        return :fixed if results.include?(:fixed)
+
+        :not_applicable
+      end
+
+      # Resolve a historical subject by upstream package identity so resource
+      # label changes do not look like removals. The boolean distinguishes a
+      # package that was absent (not affected at that revision) from one that
+      # was present but had no comparable version (uncheckable).
+      sig { params(formula: Formula, evidence: Evidence).returns([T::Boolean, T.nilable(String)]) }
+      def subject_version_at(formula, evidence)
+        unless evidence.resource
+          stable = formula.stable
+          stable_url = stable&.url
+          if evidence.ecosystem == "GIT"
+            repo = Identify.repo_url(stable_url, formula.head&.url, formula.homepage)
+            return [true, nil] if repo.nil?
+            return [true, nil] if repo != evidence.name
+
+            version = Identify.tag(stable_url) || stable&.specs&.dig(:tag) || stable&.version&.to_s
+            return [true, version]
+          end
+
+          primary_package = primary_registry_package(formula, strict: false)
+          return [true, nil] if primary_package.nil?
+          if primary_package.ecosystem != evidence.ecosystem || primary_package.name != evidence.name
+            return [false, nil]
+          end
+
+          return [true, primary_package.version]
+        end
+
+        exact_resource = formula.resources.find { |resource| resource.name == evidence.resource }
+        exact_identity_unknown = T.let(false, T::Boolean)
+        if exact_resource
+          exact_package = Identify.registry_package(exact_resource.url)
+          if exact_package.nil?
+            # A reused resource label is not enough to prove package identity.
+            # Search the remaining resources in case the package was renamed,
+            # then leave this revision uncheckable if no identity can be found.
+            exact_identity_unknown = true
+          elsif exact_package.ecosystem == evidence.ecosystem && exact_package.name == evidence.name
+            return [true, exact_package.version]
+          end
+        end
+
+        formula.resources.each do |resource|
+          next if resource.equal?(exact_resource)
+
+          package = Identify.registry_package(resource.url)
+          next if package.nil?
+          next if package.ecosystem != evidence.ecosystem || package.name != evidence.name
+
+          return [true, package.version]
+        end
+
+        return [true, nil] if exact_identity_unknown
+
+        [false, nil]
+      end
+    end
+  end
+end
+
+// ===== File: livecheck/strategy/extract_plist.rb =====
+# typed: strict
+# frozen_string_literal: true
+
+require "bundle_version"
+require "livecheck/strategic"
+require "unversioned_cask_checker"
+
+module Homebrew
+  module Livecheck
+    module Strategy
+      # The {ExtractPlist} strategy downloads the file at a URL and extracts
+      # versions from contained `.plist` files using {UnversionedCaskChecker}.
+      #
+      # In practice, this strategy operates by downloading very large files,
+      # so it's both slow and data-intensive. As such, the {ExtractPlist}
+      # strategy should only be used as an absolute last resort.
+      #
+      # This strategy is not applied automatically and it's necessary to use
+      # `strategy :extract_plist` in a `livecheck` block to apply it.
+      class ExtractPlist
+        extend Strategic
+
+        @cask_url_kw_params = T.let(nil, T.nilable(T::Array[Symbol]))
+
+        # A priority of zero causes livecheck to skip the strategy. We do this
+        # for {ExtractPlist} so we can selectively apply it when appropriate.
+        PRIORITY = 0
+
+        # The `Regexp` used to determine if the strategy applies to the URL.
+        URL_MATCH_REGEX = %r{^https?://}i
+
+        Item = Struct.new(
+          :bundle_version,
+        ) do
+          extend Forwardable
+
+          # The full version string from the bundle.
+          #
+          # @!attribute [r] version
+          # @api public
+          delegate version: :bundle_version
+
+          # The short version string from the bundle.
+          #
+          # @!attribute [r] short_version
+          # @api public
+          delegate short_version: :bundle_version
+
+          sig { returns(T::Hash[Symbol, T::Hash[Symbol, String]]) }
+          def to_h
+            {
+              bundle_version: bundle_version&.to_h,
+            }.compact
+          end
+        end
+
+        # Whether the strategy can be applied to the provided URL.
+        #
+        # @param url [String] the URL to match against
+        # @return [Boolean]
+        sig { override.params(url: String).returns(T::Boolean) }
+        def self.match?(url)
+          URL_MATCH_REGEX.match?(url)
+        end
+
+        # Identify versions from `Item`s produced using
+        # {UnversionedCaskChecker} version information.
+        #
+        # @param items [Hash] a hash of `Item`s containing version information
+        # @param regex [Regexp, nil] a regex for use in a strategy block
+        # @return [Array]
+        sig {
+          params(
+            items: T::Hash[String, Item],
+            regex: T.nilable(Regexp),
+            block: T.nilable(Proc),
+          ).returns(T::Array[String])
+        }
+        def self.versions_from_content(items, regex = nil, &block)
+          if block
+            block_return_value = yield(items, *Array(regex))
+            return Strategy.handle_block_return(block_return_value)
+          end
+
+          items.filter_map do |_key, item|
+            item.bundle_version.nice_version
+          end.uniq
+        end
+
+        # Creates a copy of the cask with the artifact URL replaced by the
+        # provided URL, using the provided `url_options`. This will error if
+        # `url_options` contains any non-nil values with keys that aren't
+        # found in the `Cask::URL.initialize` keyword parameters.
+        # @param cask [Cask::Cask] the cask to copy and modify to use the
+        #   provided URL and options
+        # @param url [String] the replacement URL
+        # @param url_options [Hash] options to use when replacing the URL
+        # @return [Cask::Cask]
+        sig {
+          params(
+            cask:        Cask::Cask,
+            url:         String,
+            url_options: T::Hash[Symbol, T.untyped],
+          ).returns(Cask::Cask)
+        }
+        def self.cask_with_url(cask, url, url_options)
+          # Collect the `Cask::URL` initializer keyword parameter symbols
+          @cask_url_kw_params ||= begin
+            initializer = Cask::URL.instance_method(:initialize)
+            parameters = T::Utils.signature_for_method(initializer)&.parameters || initializer.parameters
+            parameters.filter_map { |type, sym| sym if type == :key }
+          end
+
+          # Collect `livecheck` block URL options supported by `Cask::URL`
+          unused_opts = []
+          url_kwargs = url_options.select do |key, value|
+            next if value.nil?
+
+            unless @cask_url_kw_params.include?(key)
+              unused_opts << key
+              next
+            end
+
+            true
+          end
+
+          unless unused_opts.empty?
+            raise ArgumentError,
+                  "Cask `url` does not support `#{unused_opts.join("`, `")}` " \
+                  "#{Utils.pluralize("option", unused_opts.length)} from " \
+                  "`livecheck` block"
+          end
+
+          # Create a copy of the cask that overrides the artifact URL with the
+          # provided URL and supported `livecheck` block URL options
+          cask_copy = cask.refresh_copy
+          cask_copy.allow_reassignment = true
+          cask_copy.url(url, **url_kwargs)
+          cask_copy
+        end
+
+        # Uses {UnversionedCaskChecker} on the provided cask to identify
+        # versions from `plist` files.
+        #
+        # @param cask [Cask::Cask] the cask to check for version information
+        # @param url [String, nil] an alternative URL to check for version
+        #   information
+        # @param content [String, nil] content to check instead of fetching
+        # @param regex [Regexp, nil] a regex for use in a strategy block
+        # @param options [Options] options to modify behavior
+        # @return [Hash]
+        sig {
+          # `find_versions` requires a `cask`, unlike the `Strategic` interface,
+          # so `Livecheck` passes it via reflection on the strategy's parameters.
+          # rubocop:disable Sorbet/AllowIncompatibleOverride
+          override(allow_incompatible: true).params(
+            cask:    Cask::Cask,
+            url:     T.nilable(String),
+            regex:   T.nilable(Regexp),
+            content: T.nilable(String),
+            options: Options,
+            block:   T.nilable(Proc),
+          ).returns(T::Hash[Symbol, T.anything])
+          # rubocop:enable Sorbet/AllowIncompatibleOverride
+        }
+        def self.find_versions(cask:, url: nil, regex: nil, content: nil, options: Options.new, &block)
+          if regex.present? && !block_given?
+            raise ArgumentError,
+                  "#{Utils.demodulize(name)} only supports a regex when using a `strategy` block"
+          end
+
+          match_data = { matches: {}, regex:, url: }
+
+          items = if content
+            match_data[:cached] = true
+            Json.parse_json(content).transform_values do |obj|
+              short_version = obj.dig("bundle_version", "short_version")
+              version = obj.dig("bundle_version", "version")
+              Item.new(bundle_version: BundleVersion.new(short_version, version))
+            end
+          else
+            unversioned_cask_checker = if url.present? && url != cask.url.to_s
+              UnversionedCaskChecker.new(cask_with_url(cask, url, options.url_options))
+            else
+              UnversionedCaskChecker.new(cask)
+            end
+
+            unversioned_cask_checker.all_versions.transform_values { |v| Item.new(bundle_version: v) }
+          end
+          return match_data if items.blank?
+
+          versions_from_content(items, regex, &block).each do |version_text|
+            match_data[:matches][version_text] = Version.new(version_text)
+          end
+
+          require "json"
+          match_data[:content] = JSON.generate(items.transform_values(&:to_h)) unless match_data[:cached]
+          match_data
+        end
+      end
+    end
+  end
+end
+
+// ===== File: Homebrew/dev-cmd/prof.rb =====
+# typed: strict
+# frozen_string_literal: true
+
+require "system_command"
+require "utils/browser"
+
+require "abstract_command"
+require "fileutils"
+
+module Homebrew
+  module DevCmd
+    class Prof < AbstractCommand
+      cmd_args do
+        description <<~EOS
+          Run Homebrew with a Ruby profiler. For example, `brew prof readall`.
+        EOS
+        switch "--stackprof",
+               description: "Use `stackprof` instead of `ruby-prof` (the default)."
+        switch "--vernier",
+               description: "Use `vernier` instead of `ruby-prof` (the default)."
+        switch "--timings",
+               description: "Record machine-readable timings for Homebrew command phases."
+        conflicts "--timings", "--stackprof"
+        conflicts "--timings", "--vernier"
+
+        named_args :command, min: 1
+      end
+
+      sig { override.void }
+      def run
+        Utils::GemSetup.install_bundler_gems!(groups: ["prof"], setup_path: false) unless args.timings?
+
+        brew_rb = Utils::Path.resolved_path(HOMEBREW_LIBRARY_PATH/"brew.rb")
+        FileUtils.mkdir_p "prof"
+        cmd = args.named.fetch(0)
+
+        case Commands.path(cmd)&.extname
+        when ".rb"
+          # expected file extension so we do nothing
+        when ".sh"
+          raise UsageError, <<~EOS
+            `#{cmd}` is a Bash command!
+            Try `brew benchmark --exec` for benchmarking instead.
+          EOS
+        else
+          raise UsageError, "`#{cmd}` is an unknown command!"
+        end
+
+        if args.timings?
+          output_filename = "prof/timings.json"
+          SystemCommand.safe_system(*HOMEBREW_RUBY_EXEC_ARGS, brew_rb, *args.named,
+                                    env: { "HOMEBREW_PHASE_TIMINGS" => output_filename })
+          ohai "Phase timings written to #{output_filename}"
+          return
+        end
+
+        Utils::GemSetup.setup_gem_environment!
+
+        if args.stackprof?
+          with_env HOMEBREW_STACKPROF: "1" do
+            system(*HOMEBREW_RUBY_EXEC_ARGS, brew_rb, *args.named)
+          end
+          output_filename = "prof/d3-flamegraph.html"
+          SystemCommand.safe_system "/bin/sh", "-c",
+                                    "stackprof --d3-flamegraph prof/stackprof.dump > #{output_filename}"
+          # `brew prof` is often run from tests or scripts. Only open the HTML
+          # report automatically when the user is attached to a terminal.
+          Utils::Browser.open output_filename if $stdout.tty?
+        elsif args.vernier?
+          output_filename = "prof/vernier.json"
+          # Avoid `vernier run`: it injects `vernier/autorun` through `RUBYOPT`,
+          # which child Ruby processes inherit. Profiling only this Ruby process
+          # keeps nested `brew` commands from trying to write the same profile.
+          #
+          # `HOMEBREW_SPAWN_SYSTEM` is intentionally scoped to this profiled
+          # process. It lets selected process helpers avoid manual fork paths
+          # that can inherit Vernier's active native collector state.
+          SystemCommand.safe_system(
+            RUBY_PATH, "-I", (Pathname(Gem::Specification.find_by_name("vernier").full_gem_path)/"lib").to_s,
+            "-r", "vernier/autorun",
+            "-r", (HOMEBREW_LIBRARY_PATH/"prof/vernier_fork_guard").to_s, brew_rb,
+            args: args.named,
+            env:  {
+              "HOMEBREW_SPAWN_SYSTEM"       => "1",
+              "VERNIER_ALLOCATION_INTERVAL" => "500",
+              "VERNIER_OUTPUT"              => output_filename,
+            }
+          )
+          ohai "Profiling complete!"
+          puts "Upload the results from #{output_filename} to:"
+          puts "  #{Formatter.url("https://vernier.prof")}"
+        else
+          output_filename = "prof/call_stack.html"
+          SystemCommand.safe_system "ruby-prof", "--printer=call_stack", "--file=#{output_filename}", brew_rb, "--",
+                                    args: args.named
+          # Match the stackprof behaviour above: generating the file is useful
+          # in non-interactive runs but launching a browser is not.
+          Utils::Browser.open output_filename if $stdout.tty?
+        end
+      rescue OptionParser::InvalidOption => e
+        ofail e
+
+        # The invalid option could have been meant for the subcommand.
+        # Suggest `brew prof list -r` -> `brew prof -- list -r`
+        args = ARGV - ["--"]
+        puts "Try `brew prof -- #{args.join(" ")}` instead."
+      end
+    end
+  end
+end
+
+// ===== File: Homebrew/rubocops/desc.rb =====
+# typed: strict
+# frozen_string_literal: true
+
+require "rubocops/extend/formula_cop"
+require "rubocops/shared/desc_helper"
+
+module RuboCop
+  module Cop
+    module FormulaAudit
+      # This cop audits `desc` in formulae.
+      # See the {DescHelper} module for details of the checks.
+      class Desc < FormulaCop
+        include DescHelper
+        extend AutoCorrector
+
+        sig { override.params(formula_nodes: FormulaNodes).void }
+        def audit_formula(formula_nodes)
+          body_node = formula_nodes.body_node
+
+          @name = T.let(@formula_name, T.nilable(String))
+          desc_call = find_node_method_by_name(body_node, :desc)
+          offending_node(formula_nodes.class_node) if body_node.nil?
+          audit_desc(:formula, @name, desc_call)
+        end
+      end
+    end
+  end
+end
+
+// ===== File: Homebrew/install_steps/formula_actions.rb =====
+# typed: strict
+# frozen_string_literal: true
+
+module Homebrew
+  module InstallSteps
+    class Runner
+      private
+
+      sig { void }
+      def run_configure_gcc_runtime
+        return unless Homebrew::SimulateSystem.simulating_or_running_on_linux?
+
+        version_major = context_version_major
+        raise ArgumentError, "GCC runtime configuration requires a version" if version_major.nil?
+
+        gcc = context_path("bin")/"gcc-#{version_major}"
+        libgcc = Pathname(run_command_output(gcc, "-print-libgcc-file-name").strip).dirname
+        require "utils/path"
+
+        glibc_installed = Utils::Path.formula_any_version_installed?("glibc")
+        glibc_lib = Utils::Path.formula_opt_lib("glibc")
+        crtdir = if glibc_installed
+          glibc_lib
+        else
+          Pathname(run_command_output("/usr/bin/cc", "-print-file-name=crti.o").strip).dirname
+        end
+        FileUtils.ln_sf Dir[crtdir/"*crt?.o"], libgcc
+
+        specs = libgcc/"specs"
+        ohai "Creating the GCC specs file: #{specs}"
+        FileUtils.rm_f ["#{specs}.orig", specs]
+        system_header_dirs = [HOMEBREW_PREFIX/"include"]
+        if glibc_installed
+          system_header_dirs << Utils::Path.formula_opt_include("glibc")
+        else
+          target = run_command_output(gcc, "-print-multiarch").strip
+          system_header_dirs += [Pathname("/usr/include")/target, Pathname("/usr/include")]
+        end
+
+        specs_string = run_command_output(gcc, "-dumpspecs")
+        Pathname("#{specs}.orig").write specs_string
+        libdir = if context_name == "gcc"
+          HOMEBREW_PREFIX/"lib/gcc/current"
+        else
+          HOMEBREW_PREFIX/"lib/gcc"/version_major
+        end
+        link_libgcc = glibc_installed ? "-nostdlib -L#{libgcc} -L#{glibc_lib}" : "+"
+        homebrew_rpath = version_major.to_i >= 11
+        include_flags = system_header_dirs.map { |p| "-idirafter #{p}" }.join(" ")
+        rpath_flag = homebrew_rpath ? "" : " -rpath #{HOMEBREW_PREFIX}/lib"
+        rpath_spec = homebrew_rpath ? "*homebrew_rpath:\n-rpath #{HOMEBREW_PREFIX}/lib\n" : ""
+        specs_string += <<~EOS
+          *cpp_unique_options:
+          + -isysroot #{HOMEBREW_PREFIX}/nonexistent #{include_flags}
+
+          *link_libgcc:
+          #{link_libgcc} -L#{libdir} -L#{HOMEBREW_PREFIX}/lib
+
+          *link:
+          + --dynamic-linker #{HOMEBREW_PREFIX}/lib/ld.so -rpath #{libdir}#{rpath_flag}
+
+          #{rpath_spec}
+        EOS
+        specs_string.gsub!(" %o ", "\\0%(homebrew_rpath) ") if homebrew_rpath
+        specs.write specs_string
+      end
+
+      sig { params(step: Step).void }
+      def run_install_gzipped_executable(step)
+        source = resolve_path(step_path(step, "source"))
+        return unless source.exist?
+
+        require "zlib"
+
+        target = resolve_path(step_path(step, "target"))
+        target.dirname.mkpath
+        temporary_target = target.dirname/".#{target.basename}.install-step"
+        FileUtils.rm_f temporary_target
+        begin
+          Zlib::GzipReader.open(source.to_s) do |gzip|
+            IO.copy_stream(gzip, temporary_target.to_s)
+          end
+          FileUtils.rm_f target
+          FileUtils.mv temporary_target, target
+          source.unlink
+        ensure
+          FileUtils.rm_f temporary_target
+        end
+        target.chmod 0755
+      end
+
+      sig { void }
+      def run_configure_glibc_runtime
+        (context_path("lib")/"locale").mkpath
+        legacy_formula = context_name != "glibc"
+        locales = ENV.filter_map do |key, value|
+          next unless key.match?(legacy_formula ? /^LANG$|^LC_/ : /^HOMEBREW_LANG$|^LANG$|^LC_/)
+          next if value == "C" || (legacy_formula && value.start_with?("C."))
+
+          value
+        end
+        locales = (locales + ["en_US.UTF-8"]).sort.uniq
+        ohai "Installing locale data for #{locales.join(" ")}"
+        locales.each do |locale|
+          lang, charmap = locale.split(".", 2)
+          next if lang.nil?
+
+          if charmap.present?
+            charmap = "UTF-8" if charmap == "utf8"
+            run_command context_path("bin")/"localedef", "-i", lang, "-f", charmap, locale
+          else
+            run_command context_path("bin")/"localedef", "-i", lang, locale
+          end
+        end
+
+        [[Pathname("/etc/localtime"), context_path("etc")/"localtime"],
+         [Pathname("/usr/share/zoneinfo"), context_path("share")/"zoneinfo"]].each do |source, target|
+          File.symlink source, target if source.exist? && !target.exist?
+        end
+      end
+
+      sig { void }
+      def run_configure_clang_system
+        return unless Homebrew::SimulateSystem.simulating_or_running_on_macos?
+
+        macos_version = MacOS.version
+        kernel_version = OS.kernel_version.major
+        raise ArgumentError, "Clang system configuration requires a kernel version" if kernel_version.nil?
+
+        kernel_version = kernel_version.to_s
+        arch = Hardware::CPU.arch
+        config_dir = context_path("etc")/"clang"
+        return if [:arm64, :x86_64, :aarch64, arch].uniq.product(
+          ["darwin#{kernel_version}", "macosx#{macos_version}"],
+        ).all? do |target_arch, system|
+          (config_dir/"#{target_arch}-apple-#{system}.cfg").exist?
+        end
+
+        require "utils/clang"
+        Utils::Clang.write_system_config_files(config_dir:, macos_version:, kernel_version:, arch:)
+      end
+
+      sig { void }
+      def run_configure_php
+        pear_prefix = context_path("pkgshare")/"pear"
+        channels = [pear_prefix/".channels", pear_prefix/".channels/.alias"]
+        channels.select(&:directory?).each { |directory| FileUtils.chmod 0755, directory }
+        pear_files = %w[.depdblock .filemap .depdb .lock].map { |file| pear_prefix/file }.select(&:file?)
+        pear_files.concat(channels.flat_map do |directory|
+          directory.directory? ? directory.children.select(&:file?) : []
+        end)
+        FileUtils.chmod 0644, pear_files
+
+        pecl_path = HOMEBREW_PREFIX/"lib/php/pecl"
+        pecl_path.mkpath
+        prefix_pecl = context_path("prefix")/"pecl"
+        prefix_pecl.unlink if prefix_pecl.symlink?
+        File.symlink pecl_path, prefix_pecl unless prefix_pecl.exist?
+        php_basename = File.basename(run_command_output(context_path("bin")/"php-config", "--extension-dir").strip)
+        (pecl_path/php_basename).mkpath
+
+        version_major_minor = context_version_major_minor
+        raise ArgumentError, "PHP configuration requires a version" if version_major_minor.nil?
+
+        pear_dir = if context_name == "php"
+          "pear"
+        else
+          "pear@#{version_major_minor}"
+        end
+        pear_path = HOMEBREW_PREFIX/"share"/pear_dir
+        FileUtils.cp_r "#{pear_prefix}/.", pear_path
+        php_ext_dir = context_path("opt_prefix")/"lib/php"/php_basename
+        {
+          "php_ini"  => context_path("etc")/"php/#{version_major_minor}/php.ini",
+          "php_dir"  => pear_path,
+          "doc_dir"  => pear_path/"doc",
+          "ext_dir"  => pecl_path/php_basename,
+          "bin_dir"  => context_path("opt_prefix")/"bin",
+          "data_dir" => pear_path/"data",
+          "cfg_dir"  => pear_path/"cfg",
+          "www_dir"  => pear_path/"htdocs",
+          "man_dir"  => HOMEBREW_PREFIX/"share/man",
+          "test_dir" => pear_path/"test",
+          "php_bin"  => context_path("opt_prefix")/"bin/php",
+        }.each do |key, value|
+          value.mkpath if /(?<!bin|man)_dir$/.match?(key)
+          run_command context_path("bin")/"pear", "config-set", key, value, "system"
+        end
+        run_command context_path("bin")/"pear", "update-channels"
+
+        conf_d_path = context_path("etc")/"php/#{version_major_minor}/conf.d"
+        conf_d_path.mkpath
+
+        # OPcache is part of the PHP binary as of PHP 8.5.
+        return unless (php_ext_dir/"opcache.so").exist?
+
+        ext_config_path = conf_d_path/"ext-opcache.ini"
+        zend_extension_line = %Q(zend_extension="#{php_ext_dir}/opcache.so")
+        if ext_config_path.exist?
+          require "utils/inreplace"
+          Utils::Inreplace.inreplace(ext_config_path, /^\s*zend_extension\s*=.*$/, zend_extension_line)
+        else
+          ext_config_path.atomic_write <<~INI
+            [opcache]
+            #{zend_extension_line}
+          INI
+        end
+      end
+
+      sig { void }
+      def run_bootstrap_cpython
+        ENV.delete("PYTHONPATH")
+        version_major_minor = context_version_major_minor
+        raise ArgumentError, "CPython bootstrap requires a version" if version_major_minor.nil?
+
+        site_packages = HOMEBREW_PREFIX/"lib/python#{version_major_minor}/site-packages"
+        lib_cellar = if Homebrew::SimulateSystem.simulating_or_running_on_macos?
+          context_path("frameworks")/"Python.framework/Versions/#{version_major_minor}/lib/python#{version_major_minor}"
+        else
+          context_path("lib")/"python#{version_major_minor}"
+        end
+        site_packages_cellar = lib_cellar/"site-packages"
+        site_packages.mkpath
+        FileUtils.rm_rf site_packages_cellar
+        site_packages_cellar.parent.install_symlink site_packages
+        FileUtils.rm_r Dir[site_packages/"sitecustomize.py[co]"], force: true
+        %w[setuptools distribute pip wheel].each do |package|
+          FileUtils.rm_r Dir[site_packages/"#{package}[-_.][0-9]*", site_packages/package], force: true
+        end
+
+        python = context_path("bin")/"python#{version_major_minor}"
+        run_command python, "-Im", "ensurepip"
+        bundled = lib_cellar/"ensurepip/_bundled"
+        wheels = [
+          bundled/"setuptools-*-py3-none-any.whl",
+          bundled/"pip-*-py3-none-any.whl",
+          context_path("libexec")/"wheel-*-py3-none-any.whl",
+        ].map do |pattern|
+          matches = Pathname.glob(pattern)
+          raise ArgumentError, "CPython bootstrap wheel must match exactly one path: #{pattern}" unless matches.one?
+
+          matches.fetch(0)
+        end
+
+        run_command python, "-Im", "pip", "install", "-v", "--no-deps", "--no-index", "--upgrade", "--isolated",
+                    "--target=#{site_packages}", *wheels
+        FileUtils.mv (site_packages/"bin").children, context_path("bin")
+        (site_packages/"bin").rmdir
+        FileUtils.rm_r context_path("bin").glob("pip{,3}"), force: true
+        FileUtils.mv context_path("bin")/"wheel", context_path("bin")/"wheel#{version_major_minor}"
+        {
+          "pip"    => "pip#{version_major_minor}",
+          "pip3"   => "pip#{version_major_minor}",
+          "wheel"  => "wheel#{version_major_minor}",
+          "wheel3" => "wheel#{version_major_minor}",
+        }.each do |short_name, long_name|
+          (context_path("libexec")/"bin").install_symlink (context_path("bin")/long_name).realpath => short_name
+        end
+        (HOMEBREW_PREFIX/"bin").install_symlink [context_path("bin")/"wheel#{version_major_minor}",
+                                                 context_path("bin")/"pip#{version_major_minor}"]
+        make_cpython_venv_activation_scripts_writable(lib_cellar)
+        return if version_major_minor != "3.9"
+
+        include_dirs = [HOMEBREW_PREFIX/"include", Utils::Path.formula_opt_include("openssl@3"),
+                        Utils::Path.formula_opt_include("sqlite")]
+        library_dirs = [HOMEBREW_PREFIX/"lib", Utils::Path.formula_opt_lib("openssl@3"),
+                        Utils::Path.formula_opt_lib("sqlite")]
+        (lib_cellar/"distutils/distutils.cfg").atomic_write <<~INI
+          [install]
+          prefix=#{HOMEBREW_PREFIX}
+          [build_ext]
+          include_dirs=#{include_dirs.join(":")}
+          library_dirs=#{library_dirs.join(":")}
+        INI
+        framework_compat = site_packages/"setuptools/_distutils/command/_framework_compat.py"
+        require "utils/inreplace"
+        Utils::Inreplace.inreplace(framework_compat, /^(\s+homebrew_prefix\s+=\s+).*/,
+                                   "\\1'#{HOMEBREW_PREFIX}'")
+      end
+
+      public
+
+      sig { params(lib_cellar: Pathname).void }
+      def make_cpython_venv_activation_scripts_writable(lib_cellar)
+        FileUtils.chmod "u+w", lib_cellar.glob("venv/scripts/**/*").select(&:file?)
+      end
+
+      private
+
+      sig { params(abi_version: String).void }
+      def run_bootstrap_pypy(abi_version)
+        pypy = context_path("bin")/"pypy#{abi_version}"
+        %w[_sqlite3 _curses syslog gdbm _tkinter].each do |module_name|
+          @command.run(pypy, args: ["-c", "import #{module_name}"], print_stdout: false, print_stderr: false)
+        end
+        site_packages = HOMEBREW_PREFIX/"lib/pypy#{abi_version}/site-packages"
+        libexec_site_packages = context_path("libexec")/"lib/pypy#{abi_version}/site-packages"
+        scripts_folder = HOMEBREW_PREFIX/"share/pypy#{abi_version}"
+        site_packages.mkpath
+        FileUtils.touch site_packages/".keepme"
+        FileUtils.rm_rf libexec_site_packages
+        libexec_site_packages.parent.install_symlink site_packages
+        if abi_version == "3.9"
+          if scripts_folder.symlink?
+            scripts_folder.unlink
+            scripts_folder.install_symlink context_path("pkgshare").children
+          end
+          unless (context_path("libexec")/"bin").exist?
+            context_path("libexec").install_symlink scripts_folder => "bin"
+          end
+        end
+        scripts_folder.mkpath
+        (libexec_site_packages.parent/"distutils/distutils.cfg").atomic_write <<~INI
+          [install]
+          install-scripts=#{scripts_folder}
+        INI
+        require "unpack_strategy"
+        %w[setuptools pip].each do |package|
+          archive = context_path("libexec")/"post-install-resources/#{package}.tar.gz"
+          raise ArgumentError, "PyPy bootstrap archive is missing: #{archive}" unless archive.file?
+
+          Dir.mktmpdir("homebrew-pypy-#{package}", HOMEBREW_TEMP) do |temporary_directory|
+            temporary_path = Pathname(temporary_directory)
+            UnpackStrategy.detect(archive).extract(to: temporary_path)
+            children = temporary_path.children
+            source_path = if children.one? && children.fetch(0).directory?
+              children.fetch(0)
+            else
+              temporary_path
+            end
+            Dir.chdir(source_path) do
+              run_command pypy, "-s", "setup.py", "--no-user-cfg", "install", "--force", "--verbose"
+            end
+          end
+        end
+        context_path("bin").install_symlink scripts_folder/"pip#{abi_version}" => "pip_pypy#{abi_version}"
+        prefix_links = [context_path("bin")/"pip_pypy#{abi_version}"]
+        if context_name == "pypy3"
+          context_path("bin").install_symlink "pip_pypy#{abi_version}" => "pip_pypy3"
+          prefix_links << (context_path("bin")/"pip_pypy3")
+        end
+        (HOMEBREW_PREFIX/"bin").install_symlink prefix_links
+      end
+    end
+  end
+end
+
+// ===== File: lib/commands/sbom.js =====
+const localeCompare = require('@isaacs/string-locale-compare')('en')
+const BaseCommand = require('../base-cmd.js')
+const { log, output, META } = require('proc-log')
+const { cyclonedxOutput } = require('../utils/sbom-cyclonedx.js')
+const { spdxOutput } = require('../utils/sbom-spdx.js')
+
+const SBOM_FORMATS = ['cyclonedx', 'spdx']
+
+class SBOM extends BaseCommand {
+  #response = {} // response is the sbom response
+
+  static description = 'Generate a Software Bill of Materials (SBOM)'
+  static name = 'sbom'
+  static workspaces = true
+
+  static params = [
+    'omit',
+    'package-lock-only',
+    'sbom-format',
+    'sbom-type',
+    'workspace',
+    'workspaces',
+  ]
+
+  async exec () {
+    const sbomFormat = this.npm.config.get('sbom-format')
+    const packageLockOnly = this.npm.config.get('package-lock-only')
+
+    if (!sbomFormat) {
+      throw this.usageError(`Must specify --sbom-format flag with one of: ${SBOM_FORMATS.join(', ')}.`)
+    }
+
+    const opts = {
+      ...this.npm.flatOptions,
+      path: this.npm.prefix,
+      forceActual: true,
+    }
+    const Arborist = require('@npmcli/arborist')
+    const arb = new Arborist(opts)
+
+    const tree = packageLockOnly ? await arb.loadVirtual(opts).catch(() => {
+      throw this.usageError('A package lock or shrinkwrap file is required in package-lock-only mode')
+    }) : await arb.loadActual(opts)
+
+    // Collect the list of selected workspaces in the project
+    const wsNodes = this.workspaceNames?.length
+      ? arb.workspaceNodes(tree, this.workspaceNames)
+      : null
+
+    // Build the selector and query the tree for the list of nodes
+    const selector = this.#buildSelector({ wsNodes })
+    log.info('sbom', `Using dependency selector: ${selector}`)
+    const items = await tree.querySelectorAll(selector)
+
+    const errors = items.flatMap(node => detectErrors(node))
+    if (errors.length) {
+      throw Object.assign(new Error([...new Set(errors)].join('\n')), {
+        code: 'ESBOMPROBLEMS',
+      })
+    }
+
+    // Populate the response with the list of unique nodes (sorted by location)
+    this.#buildResponse(items.sort((a, b) => localeCompare(a.location, b.location)))
+
+    // TODO(BREAKING_CHANGE): all sbom output is in json mode but setting it before any of the errors will cause those to be thrown in json mode.
+    this.npm.config.set('json', true)
+    output.standard(JSON.stringify(this.#response, null, 2), { [META]: true, redact: false })
+  }
+
+  async execWorkspaces (args) {
+    await this.setWorkspaces()
+    return this.exec(args)
+  }
+
+  // Build the selector from all of the specified filter options
+  #buildSelector ({ wsNodes }) {
+    let selector
+    const omit = this.npm.flatOptions.omit
+    const workspacesEnabled = this.npm.flatOptions.workspacesEnabled
+
+    // If omit is specified, omit all nodes and their children which match the specified selectors
+    const omits = omit.reduce((acc, o) => `${acc}:not(.${o})`, '')
+
+    if (!workspacesEnabled) {
+      // If workspaces are disabled, omit all workspace nodes and their children
+      selector = `:root > :not(.workspace)${omits},:root > :not(.workspace) *${omits},:extraneous`
+    } else if (wsNodes && wsNodes.length > 0) {
+      // If one or more workspaces are selected, select only those workspaces and their children
+      selector = wsNodes.map(ws => `#${ws.name},#${ws.name} *${omits}`).join(',')
+    } else {
+      selector = `:root *${omits},:extraneous`
+    }
+
+    // Always include the root node
+    return `:root,${selector}`
+  }
+
+  // builds a normalized inventory
+  #buildResponse (items) {
+    const sbomFormat = this.npm.config.get('sbom-format')
+    const packageType = this.npm.config.get('sbom-type')
+    const packageLockOnly = this.npm.config.get('package-lock-only')
+
+    this.#response = sbomFormat === 'cyclonedx'
+      ? cyclonedxOutput({ npm: this.npm, nodes: items, packageType, packageLockOnly })
+      : spdxOutput({ npm: this.npm, nodes: items, packageType })
+  }
+}
+
+const detectErrors = (node) => {
+  const errors = []
+
+  // Look for missing dependencies (that are NOT optional), or invalid dependencies
+  for (const edge of node.edgesOut.values()) {
+    if (edge.missing && !(edge.type === 'optional' || edge.type === 'peerOptional')) {
+      errors.push(`missing: ${edge.name}@${edge.spec}, required by ${edge.from.pkgid}`)
+    }
+
+    if (edge.invalid) {
+      /* istanbul ignore next */
+      const spec = edge.spec || '*'
+      const from = edge.from.pkgid
+      errors.push(`invalid: ${edge.to.pkgid}, ${spec} required by ${from}`)
+    }
+  }
+
+  return errors
+}
+
+module.exports = SBOM
+
+// ===== File: Homebrew/dev-cmd/generate-advisories-api.rb =====
+# typed: strict
+# frozen_string_literal: true
+
+require "abstract_command"
+require "fileutils"
+require "json"
+require "utils/analytics/vulnerabilities"
+
+module Homebrew
+  module DevCmd
+    class GenerateAdvisoriesApi < AbstractCommand
+      cmd_args do
+        description <<~EOS
+          Generate advisory API data for <#{HOMEBREW_API_WWW}> from a checkout of
+          <https://github.com/Homebrew/advisory-database>.
+          The generated file is written to the current directory.
+        EOS
+
+        named_args :directory, number: 1
+
+        hide_from_man_page!
+      end
+
+      sig { override.void }
+      def run
+        repository = Pathname(args.named.fetch(0))
+        result = build(repository/"advisories")
+        FileUtils.mkdir_p "api"
+        File.write("api/advisories.json", "#{JSON.generate(result)}\n")
+        Utils::Analytics.write_api("security", "corpus", Utils::Analytics::Vulnerabilities.corpus(repository))
+      end
+
+      private
+
+      # Kept in step with AdvisoryIndex in Homebrew/advisory-database.
+      sig { params(directory: Pathname).returns(T::Hash[String, T.untyped]) }
+      def build(directory)
+        raise "#{directory} is not a directory" unless directory.directory?
+
+        paths = directory.glob("*.json").sort
+        # An empty result here means a bad checkout or path, not an empty
+        # corpus; publishing it would wipe the client view of every advisory.
+        raise "no advisory records found in #{directory}" if paths.empty?
+
+        by_formula = T.let({}, T::Hash[String, T::Array[T::Hash[String, T.untyped]]])
+        schema_versions = T.let([], T::Array[T.nilable(String)])
+        skipped_uncomparable = 0
+
+        paths.each do |path|
+          record = parse(path)
+          formula_name = record.dig("affected", 0, "package", "name")
+          raise "#{path}: missing affected[0].package.name" unless formula_name.is_a?(String)
+
+          schema_versions << record["schema_version"]
+          if actionable?(record)
+            (by_formula[formula_name] ||= []) << record
+          else
+            skipped_uncomparable += 1
+          end
+        end
+
+        versions = schema_versions.compact.uniq
+        if versions.size > 1
+          raise "mixed schema_version across advisories: #{versions.sort.inspect}"
+        end
+
+        {
+          "meta"       => {
+            "count"                => by_formula.each_value.sum(&:size),
+            "skipped_uncomparable" => skipped_uncomparable,
+            "schema_version"       => versions.first,
+          },
+          "advisories" => by_formula.transform_values { |records| records.sort_by { |record| record.fetch("id") } }
+                                    .sort
+                                    .to_h,
+        }
+      end
+
+      sig { params(path: Pathname).returns(T::Hash[String, T.untyped]) }
+      def parse(path)
+        JSON.parse(path.read)
+      rescue JSON::ParserError => e
+        raise "#{path}: #{e.message}"
+      end
+
+      sig { params(record: T::Hash[String, T.untyped]).returns(T::Boolean) }
+      def actionable?(record)
+        database_specific = record["database_specific"] || {}
+        return true if database_specific["source"] != "matched"
+
+        Array(record["affected"]).any? do |affected|
+          affected.dig("ecosystem_specific", "range_state")
+        end
+      end
+    end
+  end
+end
+
+// ===== File: npm/lib/lifecycle-cmd.js =====
+const BaseCommand = require('./base-cmd.js')
+
+// The implementation of commands that are just "run a script"
+// e.g. restart, start, stop, test
+class LifecycleCmd extends BaseCommand {
+  static usage = ['[-- <args>]']
+  static isShellout = true
+  static workspaces = true
+  static ignoreImplicitWorkspace = false
+
+  async exec (args) {
+    return this.npm.exec('run', [this.constructor.name, ...args])
+  }
+
+  async execWorkspaces (args) {
+    return this.npm.exec('run', [this.constructor.name, ...args])
+  }
+}
+
+module.exports = LifecycleCmd
+
+// ===== File: Homebrew/debrew/irb.rb =====
+# typed: strict
+# frozen_string_literal: true
+
+require "irb"
+
+module IRB
+  sig { params(binding: Binding).void }
+  def self.start_within(binding)
+    old_stdout_sync = $stdout.sync
+    $stdout.sync = true
+
+    @setup_done ||= T.let(false, T.nilable(T::Boolean))
+    unless @setup_done
+      setup(nil, argv: [])
+      @setup_done = true
+    end
+
+    workspace = WorkSpace.new(binding)
+    irb = Irb.new(workspace)
+    irb.run(conf)
+  ensure
+    $stdout.sync = old_stdout_sync
+  end
+end
+
+// ===== File: Homebrew/api/cask_download.rb =====
+# typed: strict
+# frozen_string_literal: true
+
+require "api/cask_struct"
+require "cask/cask"
+require "cask/download"
+
+module Homebrew
+  module API
+    module CaskDownload
+      sig {
+        params(
+          token:       String,
+          cask_struct: Homebrew::API::CaskStruct,
+          languages:   T.nilable(T::Array[String]),
+          require_sha: T::Boolean,
+        ).returns(T.nilable(::Cask::Download))
+      }
+      def self.download(token:, cask_struct:, languages: nil, require_sha: false)
+        languages ||= cask_struct.languages.empty? ? [] : ::Cask::Config.new.languages
+        cask_struct = cask_struct.localise(languages)
+        return if cask_struct.languages.any? && cask_struct.language_variations.empty?
+        return if cask_struct.url_args.empty?
+
+        cask = ::Cask::Cask.new(
+          token,
+          tap:                      CoreCaskTap.instance,
+          loaded_from_api:          true,
+          loaded_from_internal_api: true,
+        ) do
+          version cask_struct.version
+          sha256 cask_struct.sha256
+          url(*cask_struct.url_args, **cask_struct.url_kwargs)
+          homepage cask_struct.homepage if cask_struct.homepage?
+          if cask_struct.container?
+            container(nested: cask_struct.container_args[:nested], type: cask_struct.container_args[:type])
+          end
+          # Staging (and the download queue's pre-staging) performs rename
+          # operations through this cask, so they must be preserved here.
+          cask_struct.renames.each do |from, to|
+            rename from, to
+          end
+        end
+
+        ::Cask::Download.new(cask, require_sha:)
+      end
+    end
+  end
+end
+
+// ===== File: Homebrew/install/check.rb =====
+# typed: strict
+# frozen_string_literal: true
+
+require "keg"
+require "utils/output"
+
+module Homebrew
+  module Install
+    extend Utils::Output::Mixin
+
+    class << self
+      sig { void }
+      def warn_on_build_from_source
+        return if Homebrew::EnvConfig.developer?
+
+        opoo "building from source is not supported!"
+        Diagnostic.support_tiers << 3
+      end
+
+      sig {
+        params(formula: Formula, head: T::Boolean, fetch_head: T::Boolean,
+               only_dependencies: T::Boolean, force: T::Boolean, quiet: T::Boolean,
+               skip_link: T::Boolean, overwrite: T::Boolean, installed_on_request: T::Boolean).returns(T::Boolean)
+      }
+      def install_formula?(
+        formula,
+        head: false,
+        fetch_head: false,
+        only_dependencies: false,
+        force: false,
+        quiet: false,
+        skip_link: false,
+        overwrite: false,
+        installed_on_request: true
+      )
+        # HEAD-only without --HEAD is an error
+        if !head && formula.stable.nil?
+          odie <<~EOS
+            #{formula.full_name} is a HEAD-only formula.
+            To install it, run:
+              brew install --HEAD #{formula.full_name}
+          EOS
+        end
+
+        # --HEAD, fail with no head defined
+        odie "No head is defined for #{formula.full_name}" if head && formula.head.nil?
+
+        installed_head_version = formula.latest_head_version
+        if installed_head_version &&
+           !formula.head_version_outdated?(installed_head_version, fetch_head:)
+          new_head_installed = true
+        end
+        prefix_installed = formula.prefix.exist? && !formula.prefix.empty?
+
+        # Check if the installed formula is from a different tap
+        if formula.any_version_installed? &&
+           (current_tap_name = formula.tap&.name.presence) &&
+           (installed_keg_tab = formula.any_installed_keg&.tab.presence) &&
+           (installed_tap_name = installed_keg_tab.tap&.name.presence) &&
+           installed_tap_name != current_tap_name
+          odie <<~EOS
+            #{formula.name} was installed from the #{Formatter.identifier(installed_tap_name)} tap
+            but you are trying to install it from the #{Formatter.identifier(current_tap_name)} tap.
+            Formulae with the same name from different taps cannot be installed at the same time.
+
+            To install this version, you must first uninstall the existing formula:
+              brew uninstall #{formula.name}
+            Then you can install the desired version:
+              brew install #{formula.full_name}
+          EOS
+        end
+
+        if formula.keg_only? && formula.any_version_installed? && formula.optlinked? && !force
+          # keg-only install is only possible when no other version is
+          # linked to opt, because installing without any warnings can break
+          # dependencies. Therefore before performing other checks we need to be
+          # sure the --force switch is passed.
+          if formula.outdated?
+            if !Homebrew::EnvConfig.no_install_upgrade? && !formula.pinned?
+              name = formula.name
+              version = formula.linked_version
+              puts "#{name} #{version} is already installed but outdated (so it will be upgraded)."
+              return true
+            end
+
+            unpin_cmd_if_needed = ("brew unpin #{formula.full_name} && " if formula.pinned?)
+            optlinked_version = Keg.for(formula.opt_prefix).version
+            onoe <<~EOS
+              #{formula.full_name} #{optlinked_version} is already installed.
+              To upgrade to #{formula.version}, run:
+                #{unpin_cmd_if_needed}brew upgrade #{formula.full_name}
+            EOS
+          elsif only_dependencies
+            return true
+          elsif !quiet
+            opoo_without_github_actions_annotation <<~EOS
+              #{formula.full_name} #{formula.pkg_version} is already installed and up-to-date.
+              To reinstall #{formula.pkg_version}, run:
+                brew reinstall #{formula.name}
+            EOS
+          end
+        elsif (head && new_head_installed) || prefix_installed
+          # After we're sure the --force switch was passed for linking to opt
+          # keg-only we need to be sure that the version we're attempting to
+          # install is not already installed.
+
+          installed_version = if head
+            formula.latest_head_version
+          else
+            formula.pkg_version
+          end
+
+          msg = "#{formula.full_name} #{installed_version} is already installed"
+          linked_not_equals_installed = formula.linked_version != installed_version
+          if formula.linked? && linked_not_equals_installed
+            msg = if quiet
+              nil
+            else
+              <<~EOS
+                #{msg}.
+                The currently linked version is: #{formula.linked_version}
+              EOS
+            end
+          elsif only_dependencies || (!formula.linked? && overwrite)
+            msg = nil
+            return true
+          elsif !formula.linked? || formula.keg_only?
+            msg = <<~EOS
+              #{msg}, it's just not linked.
+              To link this version, run:
+                brew link #{formula.full_name}
+            EOS
+          else
+            unless quiet
+              opoo_without_github_actions_annotation <<~EOS
+                #{msg} and up-to-date.
+                To reinstall #{formula.pkg_version}, run:
+                  brew reinstall #{formula.name}
+              EOS
+            end
+            msg = nil
+          end
+          opoo msg if msg
+        elsif !formula.any_version_installed? && (old_formula = formula.old_installed_formulae.first)
+          msg = "#{old_formula.full_name} #{old_formula.any_installed_version} already installed"
+          msg = if !old_formula.linked? && !old_formula.keg_only?
+            <<~EOS
+              #{msg}, it's just not linked.
+              To link this version, run:
+                brew link #{old_formula.full_name}
+            EOS
+          elsif quiet
+            nil
+          else
+            "#{msg}."
+          end
+          opoo msg if msg
+        elsif formula.migration_needed? && !force
+          # Check if the formula we try to install is the same as installed
+          # but not migrated one. If --force is passed then install anyway.
+          opoo <<~EOS
+            #{formula.oldnames_to_migrate.first} is already installed, it's just not migrated.
+            To migrate this formula, run:
+              brew migrate #{formula}
+            Or to force-install it, run:
+              brew install #{formula} --force
+          EOS
+        elsif formula.linked?
+          message = "#{formula.name} #{formula.linked_version} is already installed"
+          if formula.outdated? && !head
+            if !Homebrew::EnvConfig.no_install_upgrade? && !formula.pinned?
+              puts "#{message} but outdated (so it will be upgraded)."
+              return true
+            end
+
+            unpin_cmd_if_needed = ("brew unpin #{formula.full_name} && " if formula.pinned?)
+            onoe <<~EOS
+              #{message}
+              To upgrade to #{formula.pkg_version}, run:
+                #{unpin_cmd_if_needed}brew upgrade #{formula.full_name}
+            EOS
+          elsif only_dependencies || skip_link
+            return true
+          else
+            onoe <<~EOS
+              #{message}
+              To install #{formula.pkg_version}, first run:
+                brew unlink #{formula.name}
+            EOS
+          end
+        else
+          # If none of the above is true and the formula is linked, then
+          # FormulaInstaller will handle this case.
+          return true
+        end
+
+        # Even if we don't install this formula, mark it as requested when appropriate.
+        return false if !installed_on_request || !formula.opt_prefix.directory?
+
+        keg = Keg.new(Utils::Path.resolved_path(formula.opt_prefix))
+        tab = keg.tab
+        unless tab.installed_on_request
+          tab.installed_on_request = true
+          tab.write
+        end
+
+        false
+      end
+    end
+  end
+end
+
+// ===== File: Homebrew/cask/list.rb =====
+# typed: strict
+# frozen_string_literal: true
+
+require "cask/artifact/relocated"
+require "utils/output"
+
+module Cask
+  module List
+    extend ::Utils::Output::Mixin
+
+    tap_and_name_comparison = proc do |a, b|
+      if a.include?("/") && b.exclude?("/")
+        1
+      elsif a.exclude?("/") && b.include?("/")
+        -1
+      else
+        a <=> b
+      end
+    end
+    TAP_AND_NAME_COMPARISON = T.let(tap_and_name_comparison.freeze,
+                                    T.proc.params(a: String, b: String).returns(Integer))
+
+    sig { params(casks: Cask, one: T::Boolean, full_name: T::Boolean, versions: T::Boolean).void }
+    def self.list_casks(*casks, one: false, full_name: false, versions: false)
+      output = if casks.any?
+        casks.each do |cask|
+          raise CaskNotInstalledError, cask unless cask.installed?
+        end
+      else
+        Caskroom.casks
+      end
+
+      if one
+        puts output.map(&:to_s)
+      elsif full_name
+        puts output.map(&:full_name).sort(&TAP_AND_NAME_COMPARISON)
+      elsif versions
+        puts output.map { format_versioned(it) }
+      elsif !output.empty? && casks.any?
+        output.map { list_artifacts(it) }
+      elsif !output.empty?
+        puts Formatter.columns(output.map(&:to_s))
+      end
+    end
+
+    sig { params(cask: Cask).void }
+    def self.list_artifacts(cask)
+      cask.artifacts.group_by(&:class).sort_by { |klass, _| klass.english_name }.each do |klass, artifacts|
+        next if [Artifact::Uninstall, Artifact::Zap].include? klass
+
+        ohai klass.english_name
+        artifacts.each do |artifact|
+          puts artifact.summarize_installed if artifact.respond_to?(:summarize_installed)
+          next if artifact.respond_to?(:summarize_installed)
+
+          puts artifact
+        end
+      end
+    end
+
+    sig { params(cask: Cask).returns(String) }
+    def self.format_versioned(cask)
+      "#{cask}#{cask.installed_version&.prepend(" ")}"
+    end
+  end
+end
+
+// ===== File: Homebrew/prof/vernier_fork_guard.rb =====
+# typed: strict
+# frozen_string_literal: true
+
+require "sorbet-runtime"
+
+module Homebrew
+  module VernierForkGuard
+    # This file is required before Homebrew's usual command boot has installed
+    # the global `sig` helper.
+    # rubocop:disable Sorbet/RedundantExtendTSig
+    extend T::Sig
+    # rubocop:enable Sorbet/RedundantExtendTSig
+
+    sig { params(block: T.nilable(T.proc.returns(T.untyped))).returns(T.untyped) }
+    def self.without_running_collector(&block)
+      raise ArgumentError, "block required" unless block
+
+      return yield unless Object.const_defined?(:Vernier)
+
+      # `Vernier::Autorun` is created by `-r vernier/autorun`; Sorbet's RBI for
+      # the gem does not expose it, so keep this lookup dynamic.
+      # rubocop:disable Sorbet/ConstantsFromStrings
+      autorun = Object.const_get(:Vernier).const_get(:Autorun)
+      # rubocop:enable Sorbet/ConstantsFromStrings
+      return yield unless autorun.running?
+
+      # Vernier registers internal thread hooks and owns native mutexes while the
+      # collector is running. Forking with that state active can leave the child
+      # process stuck before it reaches exec.
+      #
+      # Stopping here loses samples taken during fork setup, but that is a better
+      # tradeoff than hanging the profiled command. The common process helpers use
+      # spawn while `HOMEBREW_SPAWN_SYSTEM` is set, so this remains a fallback.
+      autorun.collector.stop
+      autorun.collector = nil
+      pid = nil
+      begin
+        pid = yield
+      ensure
+        # Restart only in the parent. In the child, `yield` returns nil and exec
+        # should happen immediately through the original fork path.
+        autorun.start if pid && !autorun.running?
+      end
+      pid
+    end
+
+    sig { void }
+    def self.stop_running_collector
+      return unless Object.const_defined?(:Vernier)
+
+      # `Vernier::Autorun` is absent from the gem's RBI, so look it up dynamically.
+      # rubocop:disable Sorbet/ConstantsFromStrings
+      autorun = Object.const_get(:Vernier).const_get(:Autorun)
+      # rubocop:enable Sorbet/ConstantsFromStrings
+      return unless autorun.running?
+
+      autorun.stop
+    end
+  end
+end
+
+# Keep this monkey-patch local to `brew prof --vernier`: this file is only
+# loaded by that command after `vernier/autorun`.
+Kernel.module_eval <<~RUBY, __FILE__, __LINE__ + 1
+  # These aliases let us wrap direct process replacement paths without changing
+  # unrelated command code paths.
+  alias_method :homebrew_vernier_fork_guard_fork, :fork
+  alias_method :homebrew_vernier_fork_guard_exec, :exec
+
+  def fork(&block)
+    Homebrew::VernierForkGuard.without_running_collector do
+      homebrew_vernier_fork_guard_fork(&block)
+    end
+  end
+
+  def exec(...)
+    # `brew ruby` reaches here in the profiled process. Stop and write the
+    # Vernier result before replacing the process so no SIGPROF state carries
+    # into the new executable.
+    Homebrew::VernierForkGuard.stop_running_collector
+    homebrew_vernier_fork_guard_exec(...)
+  end
+RUBY
+
+// ===== File: Homebrew/cmd/autoremove.rb =====
+# typed: strict
+# frozen_string_literal: true
+
+require "abstract_command"
+require "cleanup"
+
+module Homebrew
+  module Cmd
+    class Autoremove < AbstractCommand
+      cmd_args do
+        description <<~EOS
+          Uninstall formulae that were only installed as a dependency of another formula and are now no longer needed.
+        EOS
+        switch "-n", "--dry-run",
+               description: "List what would be uninstalled, but do not actually uninstall anything."
+
+        named_args :none
+      end
+
+      sig { override.void }
+      def run
+        Cleanup.autoremove(dry_run: args.dry_run?)
+      end
+    end
+  end
+end
+
+// ===== File: Homebrew/utils/bottles.rb =====
+# typed: strict
+# frozen_string_literal: true
+
+require "tab"
+
+module Utils
+  # Helper functions for bottles.
+  #
+  # @api internal
+  module Bottles
+    class << self
+      # Strip bottle declarations from the copy of a formula saved in a keg or extracted from a tap.
+      sig { params(source: String, class_name: String).returns(String) }
+      def without_bottle_stanza(source, class_name)
+        return source unless source.include?("bottle")
+
+        require "on_system"
+        require "prism"
+        require "utils/ruby"
+
+        parsed = Prism.parse(source)
+        return source unless parsed.success?
+
+        nodes = T.let([], T::Array[Prism::Node])
+        parsed.value.statements.body.grep(Prism::ClassNode).each do |definition|
+          body = definition.body
+          nodes << body if body && definition.constant_path.slice == class_name
+        end
+        return source if nodes.empty?
+
+        edits = T.let({}, T::Hash[Prism::Location, T.nilable(String)])
+        while (node = nodes.pop)
+          if bottle_declaration?(node)
+            edits[node.location] = nil
+            next
+          end
+
+          operands = case node
+          when Prism::AndNode, Prism::OrNode then [node.right]
+          when Prism::RescueModifierNode then [node.expression, node.rescue_expression]
+          when Prism::IfNode
+            [node.statements, node.subsequent&.statements].compact.flat_map(&:body) if node.then_keyword == "?"
+          end
+          if operands
+            operands.each do |operand|
+              if bottle_declaration?(operand)
+                edits[operand.location] = "nil"
+              else
+                nodes << operand
+              end
+            end
+            next
+          end
+
+          case node
+          when Prism::StatementsNode, Prism::ParenthesesNode, Prism::ElseNode,
+               Prism::BeginNode, Prism::EnsureNode
+            nodes.concat(node.compact_child_nodes)
+          when Prism::IfNode, Prism::RescueNode
+            nodes.concat([node.statements, node.subsequent].compact)
+          when Prism::UnlessNode
+            nodes.concat([node.statements, node.else_clause].compact)
+          when Prism::CaseNode, Prism::CaseMatchNode
+            nodes.concat([*node.conditions, node.else_clause].compact)
+          when Prism::WhenNode, Prism::InNode, Prism::ForNode, Prism::WhileNode, Prism::UntilNode
+            statements = node.statements
+            nodes << statements if statements
+          when Prism::CallNode
+            next if node.receiver
+
+            if node.name == :stable || OnSystem::BLOCK_NAMES.include?(node.name)
+              block = node.block
+              nodes.concat(block.compact_child_nodes) if block.is_a?(Prism::BlockNode)
+            end
+          end
+        end
+        Utils::Ruby.replace_statements(source, parsed.value, edits, remove_blank_line: true)
+      end
+
+      # Load only the installed tap formula named by bottle metadata.
+      sig { params(name: String, path: String).returns(Formula) }
+      def formula_from_bottle_metadata(name, path)
+        tap, formula_name = Tap.with_formula_name(name) || [CoreTap.instance, name]
+        metadata_path = Pathname(path)
+        error = "Bottle metadata for #{name} must reference its installed tap formula."
+        raise UsageError, error if metadata_path.each_filename.include?("..")
+
+        formula_path = Utils::Path.tap_package_path(HOMEBREW_REPOSITORY/metadata_path, :formula)
+        raise UsageError, error if !formula_path || Tap.from_path(formula_path) != tap
+
+        real_path = formula_path.realpath
+        if formula_path.basename(".rb").to_s != formula_name || real_path.basename(".rb").to_s != formula_name ||
+           real_path.ascend.exclude?(tap.path.realpath)
+          raise UsageError, error
+        end
+
+        Formulary.from_path(formula_path)
+      rescue Errno::ENOENT, Errno::ELOOP
+        raise UsageError, error
+      end
+
+      # Gets the tag for the running OS.
+      #
+      # @api internal
+      sig { params(tag: T.nilable(T.any(Symbol, Tag))).returns(Tag) }
+      def tag(tag = nil)
+        case tag
+        when Symbol
+          Tag.from_symbol(tag)
+        when Tag
+          tag
+        else
+          return @tag if @tag
+
+          bottle_tag = Tag.new(
+            system: HOMEBREW_SYSTEM.downcase.to_sym,
+            arch:   HOMEBREW_PROCESSOR.downcase.to_sym,
+          )
+          @tag = T.let(bottle_tag, T.nilable(Tag))
+          bottle_tag
+        end
+      end
+
+      sig { params(formula: Formula).returns(T::Boolean) }
+      def built_as?(formula)
+        return false unless formula.latest_version_installed?
+
+        tab = Keg.new(formula.latest_installed_prefix).tab
+        !!tab.built_as_bottle
+      end
+
+      sig { params(formula: Formula, file: Pathname).returns(T::Boolean) }
+      def file_outdated?(formula, file)
+        file = Utils::Path.resolved_path(file)
+
+        filename = file.basename.to_s
+        bottle = formula.bottle
+        return false unless bottle
+
+        _, bottle_tag, bottle_rebuild = extname_tag_rebuild(filename)
+        return false if bottle_tag.blank?
+
+        bottle_tag != bottle.tag.to_s || bottle_rebuild.to_i != bottle.rebuild
+      end
+
+      sig { params(filename: String).returns(T::Array[String]) }
+      def extname_tag_rebuild(filename)
+        HOMEBREW_BOTTLES_EXTNAME_REGEX.match(filename).to_a.map(&:to_s)
+      end
+
+      sig { params(bottle_file: Pathname).returns(T.nilable(String)) }
+      def receipt_path(bottle_file)
+        bottle_file_list(bottle_file).find do |line|
+          %r{.+/.+/INSTALL_RECEIPT.json}.match?(line)
+        end
+      end
+
+      sig { params(bottle_file: Pathname, file_path: String).returns(String) }
+      def file_from_bottle(bottle_file, file_path)
+        Utils.popen_read("tar", "--extract", "--to-stdout", "--file", bottle_file, file_path)
+      end
+
+      sig { params(bottle_file: Pathname).returns([String, String]) }
+      def resolve_formula_names(bottle_file)
+        name = bottle_file_list(bottle_file).first.to_s.split("/").fetch(0)
+        full_name = if (receipt_file_path = receipt_path(bottle_file))
+          receipt_file = file_from_bottle(bottle_file, receipt_file_path)
+          tap = Tab.from_file_content(receipt_file, "#{bottle_file}/#{receipt_file_path}").tap
+          "#{tap}/#{name}" if tap.present? && !tap.core_tap?
+        else
+          bottle_json_path = Pathname(bottle_file.sub(/\.(?:\d+\.)?tar\.gz$/, ".json"))
+          if bottle_json_path.exist? &&
+             (bottle_json_path_contents = bottle_json_path.read.presence) &&
+             (bottle_json = JSON.parse(bottle_json_path_contents).presence) &&
+             bottle_json.is_a?(Hash)
+            bottle_json.keys.first.presence
+          end
+        end
+        full_name ||= name
+
+        [name, full_name]
+      end
+
+      sig { params(bottle_file: Pathname).returns(PkgVersion) }
+      def resolve_version(bottle_file)
+        version = bottle_file_list(bottle_file).first.to_s.split("/").fetch(1)
+        PkgVersion.parse(version)
+      end
+
+      sig { params(bottle_file: Pathname, name: String).returns(String) }
+      def formula_contents(bottle_file, name: resolve_formula_names(bottle_file)[0])
+        bottle_version = resolve_version bottle_file
+        formula_path = "#{name}/#{bottle_version}/.brew/#{name}.rb"
+        contents = file_from_bottle(bottle_file, formula_path)
+        raise BottleFormulaUnavailableError.new(bottle_file, formula_path) unless $CHILD_STATUS.success?
+
+        contents
+      end
+
+      sig {
+        params(root_url: String, name: String, checksum: T.any(Checksum, String),
+               filename: T.nilable(Bottle::Filename)).returns(T.nilable(T.any([String, T.nilable(String)], String)))
+      }
+      def path_resolved_basename(root_url, name, checksum, filename)
+        if root_url.match?(GitHubPackages::URL_REGEX)
+          image_name = GitHubPackages.image_formula_name(name)
+          ["#{image_name}/blobs/sha256:#{checksum}", filename&.github_packages]
+        else
+          filename&.url_encode
+        end
+      end
+
+      sig { params(formula: Formula).returns(Tab) }
+      def load_tab(formula)
+        keg = Keg.new(formula.prefix)
+        tabfile = keg/AbstractTab::FILENAME
+        bottle_json_path = formula.local_bottle_path&.sub(/\.(?:\d+\.)?tar\.gz$/, ".json")
+
+        if bottle_json_path.nil? && (tab_attributes = formula.bottle_tab_attributes.presence)
+          tab = Tab.from_file_content(tab_attributes.to_json, tabfile)
+          # Annotations are not covered by the bottle checksum, so derive the build prefix from
+          # trusted sources: this tag's padded prefix, or the prefix the formula's cellar implies.
+          tab.built_prefix = if tab.padded_prefix
+            Utils::Bottles.tag.padded_prefix
+          else
+            cellar = formula.bottle_specification.tag_to_cellar
+            Pathname(cellar.to_s).parent.to_s if cellar.is_a?(String)
+          end
+          return tab if tab.built_on&.[]("os") == HOMEBREW_SYSTEM
+        elsif !tabfile.exist? && bottle_json_path&.exist?
+          _, tag, = Utils::Bottles.extname_tag_rebuild(formula.local_bottle_path.to_s)
+          bottle_hash = JSON.parse(File.read(bottle_json_path))
+          tab_json = bottle_hash[formula.full_name]["bottle"]["tags"][tag]["tab"].to_json
+          return Tab.from_file_content(tab_json, tabfile)
+        else
+          tab = keg.tab
+        end
+
+        tab.runtime_dependencies = begin
+          f_runtime_deps = formula.runtime_dependencies(read_from_tab: false)
+          Tab.runtime_deps_hash(formula, f_runtime_deps)
+        end
+
+        tab
+      end
+
+      sig { returns(String) }
+      def missing_all_bottle_publish_note
+        "publishing without one anyway"
+      end
+
+      private
+
+      sig { params(node: Prism::Node).returns(T::Boolean) }
+      def bottle_declaration?(node)
+        return bottle_declaration?(node.expression) if node.is_a?(Prism::RescueModifierNode)
+
+        node.is_a?(Prism::CallNode) && node.receiver.nil? && node.name == :bottle &&
+          (!node.block.nil? || node.arguments&.arguments&.first.is_a?(Prism::SymbolNode))
+      end
+
+      sig { params(bottle_file: Pathname).returns(T::Array[String]) }
+      def bottle_file_list(bottle_file)
+        @bottle_file_list ||= T.let({}, T.nilable(T::Hash[Pathname, T::Array[String]]))
+        @bottle_file_list[bottle_file] ||= Utils.popen_read("tar", "--list", "--file", bottle_file)
+                                                .lines
+                                                .map(&:chomp)
+      end
+    end
+
+    # Denotes the arch and OS of a bottle.
+    class Tag
+      @all_archs_regex = T.let(nil, T.nilable(Regexp))
+
+      sig { returns(Symbol) }
+      attr_reader :system, :arch
+
+      sig { params(value: Symbol).returns(T.attached_class) }
+      def self.from_symbol(value)
+        return new(system: :all, arch: :all) if value == :all
+
+        @all_archs_regex ||= begin
+          all_archs = Hardware::CPU::ALL_ARCHS.map(&:to_s)
+          /
+            ^(?:(?<arch>#{Regexp.union(all_archs)})_)?
+            (?<system>[\w.]+)$
+          /x
+        end
+        match = @all_archs_regex.match(value.to_s)
+        system = match[:system] if match
+        raise ArgumentError, "Invalid bottle tag symbol" if match.nil? || system.nil?
+
+        arch = match[:arch]&.to_sym || :x86_64
+        new(system: system.to_sym, arch:)
+      end
+
+      sig { params(arg: T.nilable(Symbol), os: Symbol, arch: Symbol).returns(T.attached_class) }
+      def self.from_arg(arg, os:, arch:)
+        if arg
+          from_symbol(arg)
+        else
+          new(system: os, arch:)
+        end
+      end
+
+      sig { params(system: Symbol, arch: Symbol).void }
+      def initialize(system:, arch:)
+        @system = system
+        @arch = arch
+      end
+
+      sig { override.params(other: BasicObject).returns(T::Boolean) }
+      def ==(other)
+        case other
+        when Symbol
+          to_sym == other
+        when self.class
+          system == other.system && standardized_arch == other.standardized_arch
+        else false
+        end
+      end
+
+      sig { override.params(other: BasicObject).returns(T::Boolean) }
+      def eql?(other)
+        case other
+        when self.class
+          self == other
+        else false
+        end
+      end
+
+      sig { override.returns(Integer) }
+      def hash
+        [system, standardized_arch].hash
+      end
+
+      sig { returns(Symbol) }
+      def standardized_arch
+        return :x86_64 if [:x86_64, :intel].include? arch
+        return :arm64 if [:arm64, :arm, :aarch64].include? arch
+
+        arch
+      end
+
+      sig { returns(Symbol) }
+      def to_sym
+        arch_to_symbol(standardized_arch)
+      end
+
+      sig { override.returns(String) }
+      def to_s
+        to_sym.to_s
+      end
+
+      sig { returns(Symbol) }
+      def to_unstandardized_sym
+        # Never allow these generic names
+        return to_sym if [:intel, :arm].include? arch
+
+        # Backwards compatibility with older bottle names
+        arch_to_symbol(arch)
+      end
+
+      sig { returns(MacOSVersion) }
+      def to_macos_version
+        @to_macos_version ||= T.let(MacOSVersion.from_symbol(system), T.nilable(MacOSVersion))
+      end
+
+      sig { returns(T::Boolean) }
+      def linux?
+        system == :linux
+      end
+
+      sig { returns(T::Boolean) }
+      def macos?
+        MacOSVersion::SYMBOLS.key?(system)
+      end
+
+      sig { returns(String) }
+      def default_prefix
+        prefix = if linux?
+          HOMEBREW_LINUX_DEFAULT_PREFIX
+        elsif standardized_arch == :arm64
+          HOMEBREW_MACOS_ARM_DEFAULT_PREFIX
+        else
+          HOMEBREW_DEFAULT_PREFIX
+        end
+        raise "No default prefix is known for #{self}: HOMEBREW_*_DEFAULT_PREFIX is unset" if prefix.nil?
+
+        prefix
+      end
+
+      sig { returns(String) }
+      def default_cellar
+        if linux?
+          Homebrew::DEFAULT_LINUX_CELLAR
+        elsif standardized_arch == :arm64
+          Homebrew::DEFAULT_MACOS_ARM_CELLAR
+        else
+          Homebrew::DEFAULT_MACOS_CELLAR
+        end
+      end
+
+      sig { returns(T.nilable(String)) }
+      def padded_prefix
+        if linux?
+          case standardized_arch
+          when :arm64 then Homebrew::LINUX_ARM64_BOTTLE_PREFIX
+          when :x86_64 then Homebrew::LINUX_X86_64_BOTTLE_PREFIX
+          end
+        elsif macos? && standardized_arch == :arm64
+          Homebrew::MACOS_ARM64_BOTTLE_PREFIX
+        end
+      end
+
+      private
+
+      sig { params(arch: Symbol).returns(Symbol) }
+      def arch_to_symbol(arch)
+        if system == :all && arch == :all
+          :all
+        elsif macos? && standardized_arch == :x86_64
+          system
+        else
+          :"#{arch}_#{system}"
+        end
+      end
+    end
+
+    # The specification for a specific tag
+    class TagSpecification
+      sig { returns(Utils::Bottles::Tag) }
+      attr_reader :tag
+
+      sig { returns(Checksum) }
+      attr_reader :checksum
+
+      sig { returns(T.any(Symbol, String)) }
+      attr_reader :cellar
+
+      # The checksum of this bottle's own GitHub Packages manifest.
+      sig { returns(T.nilable(Checksum)) }
+      attr_reader :manifest_checksum
+
+      sig {
+        params(tag: Utils::Bottles::Tag, checksum: Checksum, cellar: T.any(Symbol, String),
+               manifest_checksum: T.nilable(Checksum)).void
+      }
+      def initialize(tag:, checksum:, cellar:, manifest_checksum: nil)
+        @tag = tag
+        @checksum = checksum
+        @cellar = cellar
+        @manifest_checksum = manifest_checksum
+      end
+
+      sig { override.params(other: BasicObject).returns(T::Boolean) }
+      def ==(other)
+        case other
+        when self.class
+          tag == other.tag && checksum == other.checksum && cellar == other.cellar &&
+            manifest_checksum == other.manifest_checksum
+        else false
+        end
+      end
+      alias eql? ==
+    end
+
+    # Collector for bottle specifications.
+    class Collector
+      sig { void }
+      def initialize
+        @tag_specs = T.let({}, T::Hash[Utils::Bottles::Tag, Utils::Bottles::TagSpecification])
+      end
+
+      sig { returns(T::Array[Utils::Bottles::Tag]) }
+      def tags
+        @tag_specs.keys
+      end
+
+      sig { override.params(other: BasicObject).returns(T::Boolean) }
+      def ==(other)
+        case other
+        when self.class
+          @tag_specs == other.tag_specs
+        else false
+        end
+      end
+      alias eql? ==
+
+      sig {
+        params(tag: Utils::Bottles::Tag, checksum: Checksum, cellar: T.any(Symbol, String),
+               manifest_checksum: T.nilable(Checksum)).void
+      }
+      def add(tag, checksum:, cellar:, manifest_checksum: nil)
+        spec = Utils::Bottles::TagSpecification.new(tag:, checksum:, cellar:, manifest_checksum:)
+        @tag_specs[tag] = spec
+      end
+
+      sig { params(tag: Utils::Bottles::Tag, no_older_versions: T::Boolean).returns(T::Boolean) }
+      def tag?(tag, no_older_versions: false)
+        tag = find_matching_tag(tag, no_older_versions:)
+        tag.present?
+      end
+
+      sig { params(block: T.proc.params(tag: Utils::Bottles::Tag).void).void }
+      def each_tag(&block)
+        @tag_specs.each_key(&block)
+      end
+
+      sig {
+        params(tag: Utils::Bottles::Tag, no_older_versions: T::Boolean)
+          .returns(T.nilable(Utils::Bottles::TagSpecification))
+      }
+      def specification_for(tag, no_older_versions: false)
+        tag = find_matching_tag(tag, no_older_versions:)
+        @tag_specs[tag] if tag
+      end
+
+      sig { params(tag: Utils::Bottles::Tag, no_older_versions: T::Boolean).returns(T.nilable(Utils::Bottles::Tag)) }
+      def find_matching_tag(tag, no_older_versions: false)
+        if @tag_specs.key?(tag)
+          tag
+        else
+          all = Tag.from_symbol(:all)
+          all if @tag_specs.key?(all)
+        end
+      end
+
+      protected
+
+      sig { returns(T::Hash[Utils::Bottles::Tag, Utils::Bottles::TagSpecification]) }
+      attr_reader :tag_specs
+    end
+  end
+end
+
+require "extend/os/bottles"
+
+// ===== File: Library/Homebrew/global.rb =====
+# typed: strict
+# frozen_string_literal: true
+
+require_relative "startup"
+
+HOMEBREW_HELP_MESSAGE = T.let(ENV.fetch("HOMEBREW_HELP_MESSAGE").freeze, String)
+
+HOMEBREW_API_DEFAULT_DOMAIN = T.let(ENV.fetch("HOMEBREW_API_DEFAULT_DOMAIN").freeze, String)
+HOMEBREW_BOTTLE_DEFAULT_DOMAIN = T.let(ENV.fetch("HOMEBREW_BOTTLE_DEFAULT_DOMAIN").freeze, String)
+HOMEBREW_BREW_DEFAULT_GIT_REMOTE = T.let(ENV.fetch("HOMEBREW_BREW_DEFAULT_GIT_REMOTE").freeze, String)
+HOMEBREW_CORE_DEFAULT_GIT_REMOTE = T.let(ENV.fetch("HOMEBREW_CORE_DEFAULT_GIT_REMOTE").freeze, String)
+
+HOMEBREW_DEFAULT_CACHE = T.let(ENV.fetch("HOMEBREW_DEFAULT_CACHE").freeze, String)
+HOMEBREW_DEFAULT_LOGS = T.let(ENV.fetch("HOMEBREW_DEFAULT_LOGS").freeze, String)
+HOMEBREW_DEFAULT_TEMP = T.let(ENV.fetch("HOMEBREW_DEFAULT_TEMP").freeze, String)
+HOMEBREW_REQUIRED_RUBY_VERSION = T.let(ENV.fetch("HOMEBREW_REQUIRED_RUBY_VERSION").freeze, String)
+HOMEBREW_VERSION = T.let(ENV.fetch("HOMEBREW_VERSION").freeze, String)
+
+HOMEBREW_WWW = "https://brew.sh"
+HOMEBREW_API_WWW = "https://formulae.brew.sh"
+HOMEBREW_DOCS_WWW = "https://docs.brew.sh"
+
+HOMEBREW_SYSTEM = T.let(ENV.fetch("HOMEBREW_SYSTEM").freeze, String)
+HOMEBREW_PROCESSOR = T.let(ENV.fetch("HOMEBREW_PROCESSOR").freeze, String)
+HOMEBREW_PHYSICAL_PROCESSOR = T.let(ENV.fetch("HOMEBREW_PHYSICAL_PROCESSOR").freeze, String)
+
+HOMEBREW_BREWED_CURL_PATH = Pathname.new(ENV.fetch("HOMEBREW_BREWED_CURL_PATH")).freeze
+# odeprecated "At the next major/minor release, require curl 7.55 and remove this constant and its version checks."
+HOMEBREW_CURL_HEADER_FILE_MIN_VERSION = T.let(ENV.fetch("HOMEBREW_CURL_HEADER_FILE_MIN_VERSION").freeze, String)
+curl_supports_etags = ENV["HOMEBREW_CURL_SUPPORTS_ETAGS"] == "1"
+HOMEBREW_CURL_SUPPORTS_ETAGS = T.let(curl_supports_etags.freeze, T::Boolean)
+HOMEBREW_USER_AGENT_CURL = T.let(ENV.fetch("HOMEBREW_USER_AGENT_CURL").freeze, String)
+HOMEBREW_USER_AGENT_FAKE_SAFARI =
+  # Don't update this beyond 10.15.7 until Safari actually updates their
+  # user agent to be beyond 10.15.7 (not the case as-of macOS 26)
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 " \
+  "(KHTML, like Gecko) Version/27.0 Safari/605.1.15"
+HOMEBREW_GITHUB_PACKAGES_AUTH = T.let(ENV.fetch("HOMEBREW_GITHUB_PACKAGES_AUTH", "").freeze, String)
+HOMEBREW_GITHUB_PACKAGES_ANONYMOUS_AUTH =
+  T.let(ENV.fetch("HOMEBREW_GITHUB_PACKAGES_ANONYMOUS_BEARER", "").freeze, String)
+HOMEBREW_DEFAULT_PREFIX = T.let(ENV.fetch("HOMEBREW_GENERIC_DEFAULT_PREFIX").freeze, String)
+
+HOMEBREW_MACOS_ARM_DEFAULT_PREFIX = T.let(ENV.delete("HOMEBREW_MACOS_ARM_DEFAULT_PREFIX").freeze, T.nilable(String))
+HOMEBREW_LINUX_DEFAULT_PREFIX = T.let(ENV.delete("HOMEBREW_LINUX_DEFAULT_PREFIX").freeze, T.nilable(String))
+
+HOMEBREW_PREFIX_PLACEHOLDER = "$HOMEBREW_PREFIX"
+HOMEBREW_CELLAR_PLACEHOLDER = "$HOMEBREW_CELLAR"
+# Needs a leading slash to avoid `File.expand.path` complaining about non-absolute home.
+HOMEBREW_HOME_PLACEHOLDER = "/$HOME"
+HOMEBREW_CASK_APPDIR_PLACEHOLDER = "$APPDIR"
+
+HOMEBREW_MACOS_NEWEST_UNSUPPORTED = T.let(ENV.fetch("HOMEBREW_MACOS_NEWEST_UNSUPPORTED").freeze, String)
+HOMEBREW_MACOS_NEWEST_SUPPORTED = T.let(ENV.fetch("HOMEBREW_MACOS_NEWEST_SUPPORTED").freeze, String)
+HOMEBREW_MACOS_OLDEST_SUPPORTED = T.let(ENV.fetch("HOMEBREW_MACOS_OLDEST_SUPPORTED").freeze, String)
+HOMEBREW_MACOS_OLDEST_ALLOWED = T.let(ENV.fetch("HOMEBREW_MACOS_OLDEST_ALLOWED").freeze, String)
+
+HOMEBREW_PULL_OR_COMMIT_URL
+
+---
+
+## Software Engineering Task
+Following the registry client, tarball verification, and security-audit patterns above, implement a complete Node.js/TypeScript package provenance verifier and SBOM generator (`ManifestParser`, `IntegrityVerifier`, `LicenseClassifier`, `VulnerabilityMatcher`, `SPDXExporter`). Support SRI `sha256`/`sha512` digest checks, SPDX expression parsing (`AND`/`OR`/`WITH`), semver vulnerability range matching, transitive attribution graph export, and a thorough test suite. Write all code in full.

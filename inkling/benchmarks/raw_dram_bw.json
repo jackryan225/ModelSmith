@@ -1,0 +1,21 @@
+{
+  "device": "Apple M5 Max",
+  "gpu_cores": 40,
+  "spec_bw_gb_s": 614.0,
+  "peak_measured_read_gb_s": 562.86,
+  "sustained_2gib_private_gb_s": 553.01,
+  "sustained_2gib_shared_gb_s": 553.24,
+  "efficiency_vs_spec_pct": 91.67,
+  "private_sweeps": [
+    {"size_mib": 256,  "median_gpu_ms": 0.5426, "read_gb_s": 494.70},
+    {"size_mib": 512,  "median_gpu_ms": 0.9738, "read_gb_s": 551.30},
+    {"size_mib": 1024, "median_gpu_ms": 2.0100, "read_gb_s": 534.20},
+    {"size_mib": 2048, "median_gpu_ms": 3.8832, "read_gb_s": 553.01}
+  ],
+  "shared_sweeps": [
+    {"size_mib": 256,  "median_gpu_ms": 0.4830, "read_gb_s": 555.81},
+    {"size_mib": 512,  "median_gpu_ms": 0.9538, "read_gb_s": 562.86},
+    {"size_mib": 1024, "median_gpu_ms": 1.9779, "read_gb_s": 542.88},
+    {"size_mib": 2048, "median_gpu_ms": 3.8817, "read_gb_s": 553.24}
+  ]
+}

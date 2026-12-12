@@ -1,0 +1,718 @@
+# Software Engineering Context (systems_c_sdk_headers, target_ctx=8192)
+The following open-source code excerpts come from Open-source C/C++ systems, crypto, networking, and multimedia SDK headers (FFmpeg, OpenSSL 3, libuv, fmt, Cairo, HDF5, OpenEXR, Darwin POSIX).
+
+AVAILABLE_STARTING(__MAC_10_7, __IPHONE_4_3);
+ssize_t getdelim(char *_LIBC_COUNT(*__linecapp) *__restrict __linep, size_t * __restrict __linecapp, int __delimiter, FILE * __restrict __stream) __OSX_AVAILABLE_STARTING(__MAC_10_7, __IPHONE_4_3);
+ssize_t getline(char *_LIBC_COUNT(*__linecapp) *__restrict __linep, size_t * __restrict __linecapp, FILE * __restrict __stream) __OSX_AVAILABLE_STARTING(__MAC_10_7, __IPHONE_4_3);
+FILE *fmemopen(void * __restrict __buf _LIBC_SIZE(__size), size_t __size, const char * __restrict __mode) __API_AVAILABLE(macos(10.13), ios(11.0), tvos(11.0), watchos(4.0));
+FILE *open_memstream(char *_LIBC_COUNT(*__sizep) *__bufp, size_t *__sizep) __API_AVAILABLE(macos(10.13), ios(11.0), tvos(11.0), watchos(4.0));
+__END_DECLS
+#endif /* __DARWIN_C_LEVEL >= 200809L */
+
+
+
+/* Darwin extensions */
+
+#if __DARWIN_C_LEVEL >= __DARWIN_C_FULL
+__BEGIN_DECLS
+extern __const int sys_nerr;		/* perror(3) external variables */
+extern __const char *__const sys_errlist[];
+
+int	 asprintf(char *_LIBC_CSTR *__restrict, const char * __restrict, ...) __printflike(2, 3);
+char *_LIBC_CSTR	ctermid_r(char *_LIBC_COUNT(L_ctermid));
+char *_LIBC_COUNT(*__len)	fgetln(FILE *, size_t *__len);
+__const char *fmtcheck(const char *, const char *) __attribute__((format_arg(2)));
+int	 fpurge(FILE *);
+void	 setbuffer(FILE *, char *_LIBC_COUNT_OR_NULL(__size), int __size);
+int	 setlinebuf(FILE *);
+int	 vasprintf(char *_LIBC_CSTR *__restrict, const char * __restrict, va_list) __printflike(2, 0);
+
+
+/*
+ * Stdio function-access interface.
+ */
+FILE	*funopen(const void *,
+				 int (* _Nullable)(void *, char *_LIBC_COUNT(__n), int __n),
+				 int (* _Nullable)(void *, const char *_LIBC_COUNT(__n), int __n),
+				 fpos_t (* _Nullable)(void *, fpos_t, int),
+				 int (* _Nullable)(void *));
+__END_DECLS
+#define	fropen(cookie, fn) funopen(cookie, fn, 0, 0, 0)
+#define	fwopen(cookie, fn) funopen(cookie, 0, fn, 0, 0)
+
+#define	feof_unlocked(p)	__sfeof(p)
+#define	ferror_unlocked(p)	__sferror(p)
+#define	clearerr_unlocked(p)	__sclearerr(p)
+#define	fileno_unlocked(p)	__sfileno(p)
+
+#endif /* __DARWIN_C_LEVEL >= __DARWIN_C_FULL */
+
+
+#if defined (__GNUC__) && _FORTIFY_SOURCE > 0 && !defined (__cplusplus)
+/* Security checking functions.  */
+#include <secure/_stdio.h>
+#endif
+
+#endif /* _STDIO_H_ */
+
+// ===== File: usr/include/pcap-bpf.h =====
+/*-
+ * Copyright (c) 1990, 1991, 1992, 1993, 1994, 1995, 1996, 1997
+ *	The Regents of the University of California.  All rights reserved.
+ *
+ * This code is derived from the Stanford/CMU enet packet filter,
+ * (net/enet.c) distributed as part of 4.3BSD, and code contributed
+ * to Berkeley by Steven McCanne and Van Jacobson both of Lawrence
+ * Berkeley Laboratory.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. All advertising materials mentioning features or use of this software
+ *    must display the following acknowledgement:
+ *      This product includes software developed by the University of
+ *      California, Berkeley and its contributors.
+ * 4. Neither the name of the University nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
+
+/*
+ * For backwards compatibility.
+ *
+ * Note to OS vendors: do NOT get rid of this file!  Some applications
+ * might expect to be able to include <pcap-bpf.h>.
+ */
+#include <pcap/bpf.h>
+
+// ===== File: include/uv/darwin.h =====
+#ifndef UV_DARWIN_H
+#define UV_DARWIN_H
+
+#if defined(__APPLE__) && defined(__MACH__)
+# include <mach/mach.h>
+# include <mach/task.h>
+# include <mach/semaphore.h>
+# include <TargetConditionals.h>
+# define UV_PLATFORM_SEM_T semaphore_t
+#endif
+
+#define UV_IO_PRIVATE_PLATFORM_FIELDS                                         \
+  int rcount;                                                                 \
+  int wcount;                                                                 \
+
+#define UV_PLATFORM_LOOP_FIELDS                                               \
+  uv_thread_t cf_thread;                                                      \
+  void* _cf_reserved;                                                         \
+  void* cf_state;                                                             \
+  uv_mutex_t cf_mutex;                                                        \
+  uv_sem_t cf_sem;                                                            \
+  struct uv__queue cf_signals;                                                \
+
+#define UV_PLATFORM_FS_EVENT_FIELDS                                           \
+  uv__io_t event_watcher;                                                     \
+  char* realpath;                                                             \
+  int realpath_len;                                                           \
+  int cf_flags;                                                               \
+  uv_async_t* cf_cb;                                                          \
+  struct uv__queue cf_events;                                                 \
+  struct uv__queue cf_member;                                                 \
+  int cf_error;                                                               \
+  uv_mutex_t cf_mutex;                                                        \
+
+#define UV_STREAM_PRIVATE_PLATFORM_FIELDS                                     \
+  void* select;                                                               \
+
+#define UV_HAVE_KQUEUE 1
+
+#endif /* UV_DARWIN_H */
+
+// ===== File: include/OpenEXR/IlmThreadProcessGroup.h =====
+#ifndef INCLUDED_ILM_THREAD_PROCESS_GROUP_H
+#define INCLUDED_ILM_THREAD_PROCESS_GROUP_H
+
+//-----------------------------------------------------------------------------
+//
+// Class ProcessGroup is a templated inline helper for constraining
+// task contexts to a number of threads. It maintains a list of
+// contexts and then can hand them out one at a time, waiting for a
+// previous thread request to finish before handing out more,
+// preventing over-subscription / allocation of contexts.
+//
+//-----------------------------------------------------------------------------
+
+#include "IlmThreadConfig.h"
+#include "IlmThreadExport.h"
+#include "IlmThreadNamespace.h"
+#include "IlmThreadSemaphore.h"
+
+#include "Iex.h"
+
+#include <atomic>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+ILMTHREAD_INTERNAL_NAMESPACE_HEADER_ENTER
+
+template <typename P,
+    std::enable_if_t <
+        std::is_default_constructible <P>::value &&
+        std::is_same <decltype (P {}.next), P *>::value, bool> = true>
+class ProcessGroup
+{
+public:
+    using Process = P;
+
+    ProcessGroup (unsigned int numThreads)
+        : _sem (numThreads)
+        , _avail_head (nullptr)
+        , _first_failure (nullptr)
+    {
+        _fixed_pool.resize (numThreads);
+        for ( unsigned int i = 0; i < numThreads; ++i )
+        {
+            if (i == (numThreads - 1))
+                _fixed_pool[i].next = nullptr;
+            else
+                _fixed_pool[i].next = &(_fixed_pool[i+1]);
+        }
+        _avail_head = &(_fixed_pool[0]);
+    }
+
+    ProcessGroup (const ProcessGroup&) = delete;
+    ProcessGroup& operator= (const ProcessGroup&) = delete;
+    ProcessGroup (ProcessGroup&&) = default;
+    ProcessGroup& operator= (ProcessGroup&&) = delete;
+    ~ProcessGroup()
+    {
+        std::string *cur = _first_failure.load ();
+        delete cur;
+    }
+
+    void push (Process *p)
+    {
+        Process* oldhead = _avail_head.load (std::memory_order_relaxed);
+
+        do
+        {
+            p->next = oldhead;
+        } while (!_avail_head.compare_exchange_weak (
+                     oldhead, p,
+                     std::memory_order_release,
+                     std::memory_order_relaxed));
+
+        // notify someone else there's one available
+        _sem.post ();
+    }
+
+    // called by the thread dispatching work units, may block
+    Process* pop ()
+    {
+        Process* ret = nullptr;
+
+        // we do not have to worry about ABA problems as
+        // we have a static pool of items we own, we're just
+        // putting them here and popping them off.
+
+        // used for honoring the numThreads, as pop
+        // should only be called by the one thread
+        // waiting to submit thread calls
+        _sem.wait ();
+
+        ret = _avail_head.load (std::memory_order_acquire);
+
+        Process* newhead;
+        do
+        {
+            if (!ret)
+                std::cerr << "GACK: serious failure case???" << std::endl;
+
+            newhead = ret->next;
+        } while ( !_avail_head.compare_exchange_weak(
+                      ret, newhead, std::memory_order_acquire));
+
+        return ret;
+    }
+
+    void record_failure (const char *e)
+    {
+        // should we construct a list of failures if there are
+        // more than one? seems less confusing to just report
+        // the first we happened to record
+
+        std::string *cur = _first_failure.load ();
+        if (!cur)
+        {
+            std::string *msg = new std::string (e);
+            if (! _first_failure.compare_exchange_strong (cur, msg))
+                delete msg;
+        }
+    }
+
+    void throw_on_failure ()
+    {
+        std::string *cur = _first_failure.load ();
+        _first_failure.store (nullptr);
+
+        if (cur)
+        {
+            std::string msg (*cur);
+            delete cur;
+
+            throw IEX_NAMESPACE::IoExc (msg);
+        }
+    }
+private:
+    Semaphore _sem;
+
+    std::vector<Process>   _fixed_pool;
+
+    std::atomic<Process *> _avail_head;
+
+    std::atomic<std::string *> _first_failure;
+};
+
+
+ILMTHREAD_INTERNAL_NAMESPACE_HEADER_EXIT
+
+#endif // INCLUDED_ILM_THREAD_POOL_H
+
+// ===== File: include/sys/ioccom.h =====
+#ifndef _SYS_IOCCOM_H_
+#define _SYS_IOCCOM_H_
+
+#include <sys/_types.h>
+
+/*
+ * Ioctl's have the command encoded in the lower word, and the size of
+ * any in or out parameters in the upper word.  The high 3 bits of the
+ * upper word are used to encode the in/out status of the parameter.
+ */
+#define IOCPARM_MASK    0x1fff          /* parameter length, at most 13 bits */
+#define IOCPARM_LEN(x)  (((x) >> 16) & IOCPARM_MASK)
+#define IOCBASECMD(x)   ((x) & ~(IOCPARM_MASK << 16))
+#define IOCGROUP(x)     (((x) >> 8) & 0xff)
+
+#define IOCPARM_MAX     (IOCPARM_MASK + 1)      /* max size of ioctl args */
+/* no parameters */
+#define IOC_VOID        (__uint32_t)0x20000000
+/* copy parameters out */
+#define IOC_OUT         (__uint32_t)0x40000000
+/* copy parameters in */
+#define IOC_IN          (__uint32_t)0x80000000
+/* copy parameters in and out */
+#define IOC_INOUT       (IOC_IN|IOC_OUT)
+/* mask for IN/OUT/VOID */
+#define IOC_DIRMASK     (__uint32_t)0xe0000000
+
+#define _IOC(inout, group, num, len) \
+	(inout | ((len & IOCPARM_MASK) << 16) | ((group) << 8) | (num))
+#define _IO(g, n)        _IOC(IOC_VOID,	(g), (n), 0)
+#define _IOR(g, n, t)     _IOC(IOC_OUT,	(g), (n), sizeof(t))
+#define _IOW(g, n, t)     _IOC(IOC_IN,	(g), (n), sizeof(t))
+/* this should be _IORW, but stdio got there first */
+#define _IOWR(g, n, t)    _IOC(IOC_INOUT,	(g), (n), sizeof(t))
+
+#endif /* !_SYS_IOCCOM_H_ */
+
+// ===== File: usr/include/strings.h =====
+/*
+ * Copyright (c) 2000, 2007, 2010, 2023 Apple Inc. All rights reserved.
+ *
+ * @APPLE_LICENSE_HEADER_START@
+ * 
+ * This file contains Original Code and/or Modifications of Original Code
+ * as defined in and that are subject to the Apple Public Source License
+ * Version 2.0 (the 'License'). You may not use this file except in
+ * compliance with the License. Please obtain a copy of the License at
+ * http://www.opensource.apple.com/apsl/ and read it before using this
+ * file.
+ * 
+ * The Original Code and all software distributed under the License are
+ * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
+ * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
+ * INCLUDING WITHOUT LIMITATION, ANY WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
+ * Please see the License for the specific language governing rights and
+ * limitations under the License.
+ * 
+ * @APPLE_LICENSE_HEADER_END@
+ */
+/*-
+ * Copyright (c) 1990, 1993
+ *	The Regents of the University of California.  All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. All advertising materials mentioning features or use of this software
+ *    must display the following acknowledgement:
+ *	This product includes software developed by the University of
+ *	California, Berkeley and its contributors.
+ * 4. Neither the name of the University nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ *
+ *	@(#)strings.h	8.1 (Berkeley) 6/2/93
+ */
+
+#ifndef _STRINGS_H_
+#define _STRINGS_H_
+
+#include <_strings.h>
+
+#if __DARWIN_C_LEVEL >= __DARWIN_C_FULL
+#include <string.h>
+#endif
+
+#endif  /* _STRINGS_H_ */
+
+// ===== File: include/cairo/cairo-ps.h =====
+#ifndef CAIRO_PS_H
+#define CAIRO_PS_H
+
+#include "cairo.h"
+
+#if CAIRO_HAS_PS_SURFACE
+
+#include <stdio.h>
+
+CAIRO_BEGIN_DECLS
+
+/* PS-surface functions */
+
+/**
+ * cairo_ps_level_t:
+ * @CAIRO_PS_LEVEL_2: The language level 2 of the PostScript specification. (Since 1.6)
+ * @CAIRO_PS_LEVEL_3: The language level 3 of the PostScript specification. (Since 1.6)
+ *
+ * #cairo_ps_level_t is used to describe the language level of the
+ * PostScript Language Reference that a generated PostScript file will
+ * conform to.
+ *
+ * Since: 1.6
+ **/
+typedef enum _cairo_ps_level {
+    CAIRO_PS_LEVEL_2,
+    CAIRO_PS_LEVEL_3
+} cairo_ps_level_t;
+
+cairo_public cairo_surface_t *
+cairo_ps_surface_create (const char		*filename,
+			 double			 width_in_points,
+			 double			 height_in_points);
+
+cairo_public cairo_surface_t *
+cairo_ps_surface_create_for_stream (cairo_write_func_t	write_func,
+				    void	       *closure,
+				    double		width_in_points,
+				    double		height_in_points);
+
+cairo_public void
+cairo_ps_surface_restrict_to_level (cairo_surface_t    *surface,
+                                    cairo_ps_level_t    level);
+
+cairo_public void
+cairo_ps_get_levels (cairo_ps_level_t const  **levels,
+                     int                      *num_levels);
+
+cairo_public const char *
+cairo_ps_level_to_string (cairo_ps_level_t level);
+
+cairo_public void
+cairo_ps_surface_set_eps (cairo_surface_t	*surface,
+			  cairo_bool_t           eps);
+
+cairo_public cairo_bool_t
+cairo_ps_surface_get_eps (cairo_surface_t	*surface);
+
+cairo_public void
+cairo_ps_surface_set_size (cairo_surface_t	*surface,
+			   double		 width_in_points,
+			   double		 height_in_points);
+
+cairo_public void
+cairo_ps_surface_dsc_comment (cairo_surface_t	*surface,
+			      const char	*comment);
+
+cairo_public void
+cairo_ps_surface_dsc_begin_setup (cairo_surface_t *surface);
+
+cairo_public void
+cairo_ps_surface_dsc_begin_page_setup (cairo_surface_t *surface);
+
+CAIRO_END_DECLS
+
+#else  /* CAIRO_HAS_PS_SURFACE */
+# error Cairo was not compiled with support for the ps backend
+#endif /* CAIRO_HAS_PS_SURFACE */
+
+#endif /* CAIRO_PS_H */
+
+// ===== File: include/_modules/_signal_h.h =====
+/*
+ * Copyright (c) 2023 Apple Inc. All rights reserved.
+ *
+ * @APPLE_LICENSE_HEADER_START@
+ *
+ * This file contains Original Code and/or Modifications of Original Code
+ * as defined in and that are subject to the Apple Public Source License
+ * Version 2.0 (the 'License'). You may not use this file except in
+ * compliance with the License. Please obtain a copy of the License at
+ * http://www.opensource.apple.com/apsl/ and read it before using this
+ * file.
+ *
+ * The Original Code and all software distributed under the License are
+ * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
+ * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
+ * INCLUDING WITHOUT LIMITATION, ANY WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
+ * Please see the License for the specific language governing rights and
+ * limitations under the License.
+ *
+ * @APPLE_LICENSE_HEADER_END@
+ */
+
+#ifndef __SIGNAL_H_H_
+#define __SIGNAL_H_H_
+
+#if !__building_module(signal_h)
+#error "Do not include this header directly, include <signal.h> instead"
+#endif
+
+#include <signal.h>
+
+#endif /* __SIGNAL_H_H_ */
+
+// ===== File: include/OpenEXR/ImfChromaticities.h =====
+#ifndef INCLUDED_IMF_CHROMATICITIES_H
+#define INCLUDED_IMF_CHROMATICITIES_H
+
+//-----------------------------------------------------------------------------
+//
+//	CIE (x,y) chromaticities, and conversions between
+//	RGB triples and CIE XYZ tristimulus values.
+//
+//-----------------------------------------------------------------------------
+
+#include "ImfExport.h"
+#include "ImfNamespace.h"
+
+#include "ImathMatrix.h"
+#include "ImathVec.h"
+
+OPENEXR_IMF_INTERNAL_NAMESPACE_HEADER_ENTER
+
+struct IMF_EXPORT_TYPE Chromaticities
+{
+    //-----------------------------------------------
+    // The CIE x and y coordinates of the RGB triples
+    // (1,0,0), (0,1,0), (0,0,1) and (1,1,1).
+    //-----------------------------------------------
+
+    IMATH_NAMESPACE::V2f red;
+    IMATH_NAMESPACE::V2f green;
+    IMATH_NAMESPACE::V2f blue;
+    IMATH_NAMESPACE::V2f white;
+
+    //--------------------------------------------
+    // Default constructor produces chromaticities
+    // according to Rec. ITU-R BT.709-3
+    //--------------------------------------------
+
+    IMF_EXPORT
+    Chromaticities (
+        const IMATH_NAMESPACE::V2f& red =
+            IMATH_NAMESPACE::V2f (0.6400f, 0.3300f),
+        const IMATH_NAMESPACE::V2f& green =
+            IMATH_NAMESPACE::V2f (0.3000f, 0.6000f),
+        const IMATH_NAMESPACE::V2f& blue =
+            IMATH_NAMESPACE::V2f (0.1500f, 0.0600f),
+        const IMATH_NAMESPACE::V2f& white =
+            IMATH_NAMESPACE::V2f (0.3127f, 0.3290f));
+
+    //---------
+    // Equality
+    //---------
+
+    IMF_EXPORT
+    bool operator== (const Chromaticities& v) const;
+    IMF_EXPORT
+    bool operator!= (const Chromaticities& v) const;
+};
+
+//
+// Conversions between RGB and CIE XYZ
+//
+// RGB to XYZ:
+//
+// 	Given a set of chromaticities, c, and the luminance, Y, of the RGB
+// 	triple (1,1,1), or "white", RGBtoXYZ(c,Y) computes a matrix, M, so
+// 	that multiplying an RGB value, v, with M produces an equivalent
+// 	XYZ value, w.  (w == v * M)
+//
+// 	If we define that
+//
+// 	   (Xr, Yr, Zr) == (1, 0, 0) * M
+// 	   (Xg, Yg, Zg) == (0, 1, 0) * M
+// 	   (Xb, Yb, Zb) == (0, 0, 1) * M
+// 	   (Xw, Yw, Zw) == (1, 1, 1) * M,
+//
+// 	then the following statements are true:
+//
+// 	   Xr / (Xr + Yr + Zr) == c.red.x
+// 	   Yr / (Xr + Yr + Zr) == c.red.y
+//
+// 	   Xg / (Xg + Yg + Zg) == c.green.x
+// 	   Yg / (Xg + Yg + Zg) == c.green.y
+//
+// 	   Xb / (Xb + Yb + Zb) == c.blue.x
+// 	   Yb / (Xb + Yb + Zb) == c.blue.y
+//
+// 	   Xw / (Xw + Yw + Zw) == c.white.x
+// 	   Yw / (Xw + Yw + Zw) == c.white.y
+//
+// 	   Yw == Y.
+//
+// XYZ to RGB:
+//
+// 	XYZtoRGB(c,Y) returns RGBtoXYZ(c,Y).inverse().
+//
+
+IMF_EXPORT IMATH_NAMESPACE::M44f
+           RGBtoXYZ (const Chromaticities& chroma, float Y);
+IMF_EXPORT IMATH_NAMESPACE::M44f
+           XYZtoRGB (const Chromaticities& chroma, float Y);
+
+OPENEXR_IMF_INTERNAL_NAMESPACE_HEADER_EXIT
+
+#endif
+
+// ===== File: usr/include/_xlocale.h =====
+#ifndef _XLOCALE_H_
+#define _XLOCALE_H_
+
+#include <sys/cdefs.h>
+#include <_bounds.h>
+
+#ifndef _USE_EXTENDED_LOCALES_
+#define _USE_EXTENDED_LOCALES_
+#endif /* _USE_EXTENDED_LOCALES_ */
+
+#include <_locale.h>
+#include <_locale_posix2008.h>
+#include <__xlocale.h>
+
+_LIBC_SINGLE_BY_DEFAULT()
+
+__BEGIN_DECLS
+extern const locale_t _c_locale;
+
+struct lconv *	localeconv_l(locale_t);
+__const char *	querylocale(int, locale_t);
+__END_DECLS
+
+#endif /* _XLOCALE_H_ */
+
+// ===== File: include/openssl/ts.h =====
+#ifndef OPENSSL_TS_H
+#define OPENSSL_TS_H
+#pragma once
+
+#include <openssl/macros.h>
+#ifndef OPENSSL_NO_DEPRECATED_3_0
+#define HEADER_TS_H
+#endif
+
+#include <openssl/opensslconf.h>
+
+#ifndef OPENSSL_NO_TS
+#include <openssl/symhacks.h>
+#include <openssl/buffer.h>
+#include <openssl/evp.h>
+#include <openssl/bio.h>
+#include <openssl/asn1.h>
+#include <openssl/safestack.h>
+#include <openssl/rsa.h>
+#include <openssl/dsa.h>
+#include <openssl/dh.h>
+#include <openssl/tserr.h>
+#include <openssl/ess.h>
+#include <openssl/x509.h>
+#include <openssl/x509v3.h>
+#ifndef OPENSSL_NO_STDIO
+#include <stdio.h>
+#endif
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct TS_msg_imprint_st TS_MSG_IMPRINT;
+typedef struct TS_req_st TS_REQ;
+typedef struct TS_accuracy_st TS_ACCURACY;
+typedef struct TS_tst_info_st TS_TST_INFO;
+
+/* Possible values for status. */
+#define TS_STATUS_GRANTED 0
+#define TS_STATUS_GRANTED_WITH_MODS 1
+#define TS_STATUS_REJECTION 2
+#define TS_STATUS_WAITING 3
+#define TS_STATUS_REVOCATION_WARNING 4
+#define TS_STATUS_REVOCATION_NOTIFICATION 5
+
+/* Possible values for failure_info. */
+#define TS_INFO_BAD_ALG 0
+#define TS_INFO_BAD_REQUEST 2
+#define TS_INFO_BAD_DATA_FORMAT 5
+#define TS_INFO_TIME_NOT_AVAILABLE 14
+#define TS_INFO_UNACCEPTED_POLICY 15
+#define TS_INFO_UNACCEPTED_EXTENSION 16
+#define TS_INFO_ADD_INFO_NOT_AVAILABLE 17
+#define TS_INFO_SYSTEM_FAILURE 25
+
+typedef struct TS_status_info_st TS_STATUS_INFO;
+
+typedef struct TS_resp_st TS_RESP;
+
+DECLARE_ASN1_ALLOC_FUNCTIONS(TS_REQ)
+DECLARE_ASN1_ENCODE_FUNCTIONS_only(TS_REQ,
+
+---
+
+## Software Engineering Task
+Following the `fmt` and HDF5 / OpenEXR data-container headers above, implement a complete C++20 columnar binary tensor/table container format (`ChunkedStoreWriter`, `ChunkedStoreReader`, `LZ77BlockCompressor`, `BTreeChunkIndex`, `ChecksummedHeader`). Support chunked multidimensional datasets, fast random hyperslab slicing, per-chunk CRC32C verification, schema metadata attributes, and a full `main()` round-trip test harness testing compression ratios, partial slice reads, and bit-flip corruption detection. Provide all source code in full.

@@ -1,0 +1,32 @@
+# Build artifacts
+build/
+**/build/
+*.o
+*.a
+*.air
+*.metallib
+*.dylib
+*.so
+
+# Model weights and checkpoints
+models/
+*.safetensors
+*.gguf
+*.bin
+*.pt
+*.pth
+*.onnx
+
+# Python and caches
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# OS, editor, and local secrets
+.DS_Store
+.env
+.env.*
+*.swp
+.idea/
+.vscode/

@@ -1,0 +1,160 @@
+# Software Engineering Context (homebrew_ruby_npm_js, target_ctx=2048)
+The following open-source code excerpts come from Open-source Homebrew package manager Ruby codebase and npm CLI JavaScript modules.
+
+?
+              if !resource.send_node.arguments.one? &&
+                 (resource.send_node.arguments.size != 2 || resource.send_node.last_argument&.source != ":test")
+                next
+              end
+
+              # Moving runtime expressions or multiline strings can change their meaning.
+              next if resource.each_descendant.any? do |node|
+                next false if node.true_type? || node.false_type?
+
+                if node.is_a?(RuboCop::AST::SendNode)
+                  node.receiver || ![:resource, :url, :sha256, :mirror, :version, :patch].include?(node.method_name)
+                else
+                  ![:block, :args, :begin, :str, :sym, :int, :nil, :hash, :pair, :array].include?(node.type) ||
+                  (node.is_a?(RuboCop::AST::StrNode) && (node.multiline? || node.heredoc?))
+                end
+              end
+
+              range = range_with_comments_and_lines(resource)
+              next unless resource.source_range.source_line[0...resource.source_range.column].strip.empty?
+
+              trailing = range.source_buffer.source[resource.source_range.end_pos...range.end_pos].strip
+              next if trailing.present? && !trailing.start_with?("#")
+
+              source = range.source
+              if resource.send_node.arguments.one?
+                source.insert(name.source_range.end_pos - range.begin_pos,
+                              ", :test")
+              end
+              indent_difference = resource.source_range.column - test.source_range.column
+              source = source.gsub(/^ {#{indent_difference}}/, "")
+              corrector.insert_before(range_with_comments_and_lines(test), "#{source}\n")
+              range = range.adjust(end_pos: 1) if range.source_buffer.source[range.end_pos] == "\n"
+              corrector.remove(range)
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+// ===== File: cask/dsl/base.rb =====
+# typed: strict
+# frozen_string_literal: true
+
+require "utils/path"
+
+module Cask
+  class DSL
+    # Superclass for all stanzas which take a block.
+    class Base
+      extend Forwardable
+      include ::Utils::Path
+
+      sig { returns(Cask) }
+      attr_reader :cask
+
+      sig { returns(T.class_of(SystemCommand)) }
+      attr_reader :command
+
+      sig { params(cask: Cask, command: T.class_of(SystemCommand)).void }
+      def initialize(cask, command = SystemCommand)
+        @cask = cask
+        @command = command
+      end
+
+      def_delegators :@cask, :token, :version, :caskroom_path, :staged_path, :appdir, :language, :arch
+
+      sig {
+        params(
+          executable:   String,
+          args:         T::Array[T.any(String, Integer, Float, Pathname)],
+          sudo:         T.nilable(T::Boolean),
+          sudo_as_root: T::Boolean,
+          env:          T::Hash[String, T.nilable(T.any(String, T::Boolean, PATH))],
+          input:        T.any(String, T::Array[String]),
+          must_succeed: T::Boolean,
+          print_stdout: T.any(T::Boolean, Symbol),
+          print_stderr: T.any(T::Boolean, Symbol),
+          debug:        T.nilable(T::Boolean),
+          verbose:      T.nilable(T::Boolean),
+          secrets:      T.any(String, T::Array[String]),
+          chdir:        T.nilable(T.any(String, Pathname)),
+          timeout:      T.nilable(T.any(Integer, Float)),
+        ).returns(T.nilable(SystemCommand::Result))
+      }
+      def system_command(executable, args: [], sudo: false, sudo_as_root: false, env: {}, input: [],
+                         must_succeed: true, print_stdout: false, print_stderr: true, debug: nil, verbose: nil,
+                         secrets: [], chdir: nil, timeout: nil)
+        @command.run!(executable, args:, sudo:, sudo_as_root:, env:, input:, must_succeed:, print_stdout:,
+                      print_stderr:, debug:, verbose:, secrets:, chdir:, timeout:)
+      end
+
+      sig { params(method: Symbol, _args: T.untyped).returns(T.noreturn) }
+      def method_missing(method, *_args)
+        raise NoMethodError, "undefined method '#{method}' for Cask '#{@cask}'"
+      end
+
+      sig { params(_method: Symbol, _include_private: T::Boolean).returns(T::Boolean) }
+      def respond_to_missing?(_method, _include_private = false)
+        false
+      end
+    end
+  end
+end
+
+// ===== File: Homebrew/test_bot/test_cleanup.rb =====
+# typed: strict
+# frozen_string_literal: true
+
+require "os"
+require "tap"
+
+module Homebrew
+  module TestBot
+    class TestCleanup < Test
+      protected
+
+      allowed_taps = [
+        CoreTap.instance.name,
+        CoreCaskTap.instance.name,
+      ]
+      ALLOWED_TAPS = T.let(allowed_taps.freeze, T::Array[String])
+
+      sig { params(repository: String).void }
+      def reset_if_needed(repository)
+        default_ref = default_origin_ref(repository)
+
+        return if system(git.to_s, "-C", repository, "diff", "--quiet", default_ref)
+
+        test git.to_s, "-C", repository, "reset", "--hard", default_ref
+      end
+
+      # Moving files is faster than removing them,
+      # so move them if the current runner is ephemeral.
+      sig { params(paths: T::Array[Pathname], sudo: T::Boolean).void }
+      def delete_or_move(paths, sudo: false)
+        return if paths.blank?
+
+        symlinks, paths = paths.partition(&:symlink?)
+
+        FileUtils.rm_f symlinks
+        return if ENV["HOMEBREW_GITHUB_ACTIONS"].blank?
+
+        paths.select!(&:exist?)
+        return if paths.blank?
+
+        sudo &&= SystemCommand.sudo_available?
+        if ENV["GITHUB_ACTIONS_HOMEBREW_SELF_HOSTED"].present?
+          if sudo
+            test "sudo", "rm", "-rf", *paths
+
+---
+
+## Software Engineering Task
+Following the Homebrew Formula/Bottle and npm lifecycle architecture above, implement a complete Ruby 3.3+ (or Python 3.12+) hermetic build-sandbox and binary-bottle cache manager (`FormulaSpec`, `ArtifactStore`, `RelocationPatcher`, `BuildDAG`, `ContentAddressableCache`, `AuditRunner`). Support SHA-256 verification, relocatable prefix rewriting, parallel topological builds with live status reporting, rollback on partial link failure, and a complete unit test suite testing hash mismatches, circular dependencies, and cache hits. Write out all classes and tests in full.

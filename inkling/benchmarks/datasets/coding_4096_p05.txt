@@ -1,0 +1,368 @@
+# Software Engineering Context (homebrew_ruby_npm_js, target_ctx=4096)
+The following open-source code excerpts come from Open-source Homebrew package manager Ruby codebase and npm CLI JavaScript modules.
+
+    next if path == HOMEBREW_PREFIX/"bin/brew"
+            next if path == HOMEBREW_PREFIX/"var"
+            next if path == HOMEBREW_PREFIX/"var/homebrew"
+
+            basename = path.basename.to_s
+            next if basename == "."
+            next if basename == ".keepme"
+
+            path_string = path.to_s
+            next if path_string.start_with?(HOMEBREW_REPOSITORY.to_s)
+            next if path_string.start_with?(Dir.pwd.to_s)
+
+            # allow deleting non-existent osxfuse symlinks.
+            if (!path.symlink? || Utils::Path.resolved_path_exists?(path)) &&
+               # don't try to delete other osxfuse files
+               path_string.match?("(include|lib)/(lib|osxfuse/|pkgconfig/)?(osx|mac)?fuse(.*.(dylib|h|la|pc))?$")
+              next
+            end
+
+            FileUtils.chmod("u+rw", path) if path.owned? && (!path.readable? || !path.writable?)
+            paths_to_delete << path
+          end
+
+          # Do this in a second pass so that all children have their permissions fixed before we delete the parent.
+          info_header "Purging..."
+          delete_or_move paths_to_delete
+        end
+
+        if tap
+          checkout_branch_if_needed(HOMEBREW_REPOSITORY.to_s)
+          reset_if_needed(HOMEBREW_REPOSITORY.to_s)
+          clean_if_needed(HOMEBREW_REPOSITORY.to_s)
+        end
+
+        # Keep all "brew" invocations after HOMEBREW_REPOSITORY operations
+        # (which cleans up Homebrew/brew)
+        taps_to_remove = Tap.map do |t|
+          next if t.name == tap&.name
+          next if ALLOWED_TAPS.include?(t.name)
+
+          t.path
+        end.uniq.compact
+        delete_or_move taps_to_remove
+
+        Pathname.glob("#{HOMEBREW_LIBRARY}/Taps/*/*").each do |git_repo|
+          git_repo_str = git_repo.to_s
+          cleanup_git_meta(git_repo_str)
+          next if repository == git_repo
+
+          checkout_branch_if_needed(git_repo_str)
+          reset_if_needed(git_repo_str)
+          clean_if_needed(git_repo_str)
+          prune_if_needed(git_repo_str)
+        end
+
+        # don't need to do `brew cleanup` unless we're self-hosted.
+        return if ENV["HOMEBREW_GITHUB_ACTIONS"] && !ENV["GITHUB_ACTIONS_HOMEBREW_SELF_HOSTED"]
+
+        test "brew", "cleanup", "--prune=3"
+      end
+
+      private
+
+      sig { params(repository: String).returns(String) }
+      def default_origin_ref(repository)
+        default_branch = Utils.popen_read(
+          git, "-C", repository, "symbolic-ref", "refs/remotes/origin/HEAD", "--short"
+        ).strip.presence
+        default_branch ||= "origin/main"
+        default_branch
+      end
+
+      sig { params(repository: String).void }
+      def checkout_branch_if_needed(repository)
+        # We limit this to two parts, because branch names can have slashes in
+        default_branch = default_origin_ref(repository).split("/", 2).last
+        current_branch = Utils.safe_popen_read(
+          git, "-C", repository, "symbolic-ref", "HEAD", "--short"
+        ).strip
+        return if default_branch == current_branch
+
+        test git.to_s, "-C", repository, "checkout", "-f", default_branch.to_s
+      end
+
+      sig { params(repository: String).void }
+      def cleanup_git_meta(repository)
+        pr_locks = "#{repository}/.git/refs/remotes/*/pr/*/*.lock"
+        Dir.glob(pr_locks) { |lock| FileUtils.rm_f lock }
+        FileUtils.rm_f "#{repository}/.git/gc.log"
+      end
+
+      sig { params(repository: String).void }
+      def clean_if_needed(repository)
+        return if repository == HOMEBREW_PREFIX && HOMEBREW_PREFIX != HOMEBREW_REPOSITORY
+
+        clean_args = [
+          "-dx",
+          "--exclude=/*.bottle*.*",
+          "--exclude=/Library/Taps",
+          "--exclude=/Library/Homebrew/vendor",
+        ]
+        return if Utils.safe_popen_read(
+          git, "-C", repository, "clean", "--dry-run", *clean_args
+        ).strip.empty?
+
+        test git.to_s, "-C", repository, "clean", "-ff", *clean_args
+      end
+
+      sig { params(repository: String).void }
+      def prune_if_needed(repository)
+        return unless Utils.safe_popen_read(
+          "#{git} -C '#{repository}' -c gc.autoDetach=false gc --auto 2>&1",
+        ).include?("git prune")
+
+        test git.to_s, "-C", repository, "prune"
+      end
+    end
+  end
+end
+
+// ===== File: Library/Homebrew/download_strategy.rb =====
+# typed: strict
+# frozen_string_literal: true
+
+require "json"
+require "time"
+require "unpack_strategy"
+require "lock_file"
+require "system_command"
+require "utils/output"
+require "utils/path"
+
+# Need to define this before requiring Mechanize to avoid:
+#   uninitialized constant Mechanize
+# rubocop:disable Lint/EmptyClass
+class Mechanize; end
+require "vendor/gems/mechanize/lib/mechanize/http/content_disposition_parser"
+# rubocop:enable Lint/EmptyClass
+
+require "utils/curl"
+require "utils/github"
+require "utils/timer"
+
+require "github_packages"
+require "download_strategy/abstract_download_strategy"
+require "download_strategy/vcs_download_strategy"
+require "download_strategy/abstract_file_download_strategy"
+require "download_strategy/curl_download_strategy"
+require "download_strategy/pypi_download_strategy"
+require "download_strategy/homebrew_curl_download_strategy"
+require "download_strategy/curl_github_packages_download_strategy"
+require "download_strategy/curl_apache_mirror_download_strategy"
+require "download_strategy/curl_post_download_strategy"
+require "download_strategy/no_unzip_curl_download_strategy"
+require "download_strategy/local_bottle_download_strategy"
+require "download_strategy/subversion_download_strategy"
+require "download_strategy/git_download_strategy"
+require "download_strategy/github_git_download_strategy"
+require "download_strategy/cvs_download_strategy"
+require "download_strategy/mercurial_download_strategy"
+require "download_strategy/bazaar_download_strategy"
+require "download_strategy/fossil_download_strategy"
+require "download_strategy/download_strategy_detector"
+
+AbstractDownloadStrategy::HOMEBREW_CONTROLLED_STRATEGIES = T.let([
+  CurlApacheMirrorDownloadStrategy,
+  CurlDownloadStrategy,
+  CurlGitHubPackagesDownloadStrategy,
+  CurlPostDownloadStrategy,
+  HomebrewCurlDownloadStrategy,
+  NoUnzipCurlDownloadStrategy,
+  PyPIDownloadStrategy,
+].freeze, T::Array[T::Class[AbstractDownloadStrategy]])
+AbstractDownloadStrategy.private_constant :HOMEBREW_CONTROLLED_STRATEGIES
+
+// ===== File: lib/commands/fund.js =====
+const archy = require('archy')
+const pacote = require('pacote')
+const semver = require('semver')
+const { output } = require('proc-log')
+const npa = require('npm-package-arg')
+const { depth } = require('treeverse')
+const { readTree: getFundingInfo, normalizeFunding, isValidFunding } = require('libnpmfund')
+const { openUrl } = require('../utils/open-url.js')
+const ArboristWorkspaceCmd = require('../arborist-cmd.js')
+
+const getPrintableName = ({ name, version }) => {
+  const printableVersion = version ? `@${version}` : ''
+  return `${name}${printableVersion}`
+}
+
+const errCode = (msg, code) => Object.assign(new Error(msg), { code })
+
+class Fund extends ArboristWorkspaceCmd {
+  static description = 'Retrieve funding information'
+  static name = 'fund'
+  static params = ['json', 'browser', 'unicode', 'workspace', 'which']
+  static usage = ['[<package-spec>]']
+
+  // XXX: maybe worth making this generic for all commands?
+  usageMessage (paramsObj = {}) {
+    let msg = `\`npm ${this.constructor.name}`
+    const params = Object.entries(paramsObj)
+    if (params.length) {
+      msg += ` ${this.constructor.usage}`
+    }
+    for (const [key, value] of params) {
+      msg += ` --${key}=${value}`
+    }
+    return `${msg}\``
+  }
+
+  static async completion (opts, npm) {
+    const completion = require('../utils/installed-deep.js')
+    return completion(npm, opts)
+  }
+
+  async exec (args) {
+    const spec = args[0]
+
+    let fundingSourceNumber = this.npm.config.get('which')
+    if (fundingSourceNumber != null) {
+      fundingSourceNumber = parseInt(fundingSourceNumber, 10)
+      if (isNaN(fundingSourceNumber) || fundingSourceNumber < 1) {
+        throw errCode(
+          `${this.usageMessage({ which: 'fundingSourceNumber' })} must be given a positive integer`,
+          'EFUNDNUMBER'
+        )
+      }
+    }
+
+    if (this.npm.global) {
+      throw errCode(
+        `${this.usageMessage()} does not support global packages`,
+        'EFUNDGLOBAL'
+      )
+    }
+
+    const where = this.npm.prefix
+    const Arborist = require('@npmcli/arborist')
+    const arb = new Arborist({ ...this.npm.flatOptions, path: where })
+    const tree = await arb.loadActual()
+
+    if (spec) {
+      await this.openFundingUrl({
+        path: where,
+        tree,
+        spec,
+        fundingSourceNumber,
+      })
+      return
+    }
+
+    // TODO: add !workspacesEnabled option handling to libnpmfund
+    const fundingInfo = getFundingInfo(tree, {
+      ...this.flatOptions,
+      Arborist,
+      workspaces: this.workspaceNames,
+    })
+
+    if (this.npm.config.get('json')) {
+      output.buffer(fundingInfo)
+    } else {
+      output.standard(this.printHuman(fundingInfo))
+    }
+  }
+
+  printHuman (fundingInfo) {
+    const unicode = this.npm.config.get('unicode')
+    const seenUrls = new Map()
+
+    const tree = obj => archy(obj, '', { unicode })
+
+    const result = depth({
+      tree: fundingInfo,
+
+      // composes human readable package name and creates a new archy item for readable output
+      visit: ({ name, version, funding }) => {
+        const [fundingSource] = [].concat(normalizeFunding(funding)).filter(isValidFunding)
+        const { url } = fundingSource || {}
+        const pkgRef = getPrintableName({ name, version })
+
+        if (!url) {
+          return { label: pkgRef }
+        }
+        let item
+        if (seenUrls.has(url)) {
+          item = seenUrls.get(url)
+          item.label += `${this.npm.chalk.dim(',')} ${pkgRef}`
+          return null
+        }
+        item = {
+          label: tree({
+            label: this.npm.chalk.blue(url),
+            nodes: [pkgRef],
+          }).trim(),
+        }
+
+        // stacks all packages together under the same item
+        seenUrls.set(url, item)
+        return item
+      },
+
+      // puts child nodes back into returned archy output while also filtering out missing items
+      leave: (item, children) => {
+        if (item) {
+          item.nodes = children.filter(Boolean)
+        }
+
+        return item
+      },
+
+      // turns tree-like object return by libnpmfund into children to be properly read by treeverse
+      getChildren: node =>
+        Object.keys(node.dependencies || {}).map(key => ({
+          name: key,
+          ...node.dependencies[key],
+        })),
+    })
+
+    const res = tree(result)
+    return res
+  }
+
+  async openFundingUrl ({ path, tree, spec, fundingSourceNumber }) {
+    const arg = npa(spec, path)
+
+    const retrievePackageMetadata = () => {
+      if (arg.type === 'directory') {
+        if (tree.path === arg.fetchSpec) {
+          // matches cwd, e.g: npm fund .
+          return tree.package
+        } else {
+          // matches any file path within current arborist inventory
+          for (const item of tree.inventory.values()) {
+            if (item.path === arg.fetchSpec) {
+              return item.package
+            }
+          }
+        }
+      } else {
+        // tries to retrieve a package from arborist inventory by matching resulted package name from the provided spec
+        const [item] = [...tree.inventory.query('name', arg.name)]
+          .filter(i => semver.valid(i.package.version))
+          .sort((a, b) => semver.rcompare(a.package.version, b.package.version))
+
+        if (item) {
+          return item.package
+        }
+      }
+    }
+
+    const { funding } =
+      retrievePackageMetadata() ||
+      (await pacote.manifest(arg, this.npm.flatOptions).catch(() => ({})))
+
+    const validSources = [].concat(normalizeFunding(funding)).filter(isValidFunding)
+
+    if (!validSources.length) {
+      throw errCode(`No valid funding method available for: ${spec}`, 'ENOFUND'
+
+---
+
+## Software Engineering Task
+Following the CLI command dispatch and configuration patterns in the Homebrew/npm code above, implement a complete TypeScript/JavaScript monorepo workspace task runner (`WorkspaceGraph`, `TaskHasher`, `TopologicalRunner`, `OutputMultiplexer`, `RemoteCacheClient`). Support glob workspace discovery, git-aware affected-package filtering, content-hashed task caching with stdout/stderr replay, concurrency throttling, and a complete test suite exercising cache hits, cascading failures, and topological ordering. Write every module and test completely.

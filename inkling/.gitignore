@@ -1,0 +1,12 @@
+build/
+inkling2-metal-opt-v2/build/
+dflash2_inkling2_v2/build/
+metal3_port/build/
+models/
+*.o
+*.air
+*.a
+*.metallib
+*.safetensors
+__pycache__/
+.DS_Store
